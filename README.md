@@ -22,7 +22,7 @@ curl -x http://127.0.0.1:1080 https://example.com
 - Upstreams: `direct`, `socks5://[u:p@]host:port`, `http://[u:p@]host:port` (CONNECT). More via `-upstreams-file` (one per line).
 - Strategies (`-strategy`): `roundrobin`, `random`, `weighted` (smooth WRR, `?weight=N` on the upstream URL), `leastconn`, `latency` (EWMA of handshake time), `hash` (weighted rendezvous hashing on client IP, so a client sticks to one upstream). If an upstream fails, the next one is tried within the same request.
 - Health: each upstream has a circuit breaker. `-threshold` consecutive failures open it for `-cooldown` (default 30s), doubling per consecutive failure up to 10m. After that one trial connection is let through (half-open): success closes it, failure reopens it. `-probe-interval` adds active TCP probes so dead hops open before traffic finds them and recovered ones are retried right away. A destination that is down never counts against an upstream.
-- Scope: SOCKS5 CONNECT and UDP ASSOCIATE, HTTP CONNECT and plain `http://` forwarding (one request per upstream connection, `Connection: close`). No SOCKS5 BIND. Health checks are TCP-level, and the listener and admin API have no TLS. The full list of known limits is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#known-limits).
+- Scope: SOCKS5 CONNECT and UDP ASSOCIATE, HTTP CONNECT and plain `http://` forwarding (one request per upstream connection, `Connection: close`). No SOCKS5 BIND. The listener and admin API are plain TCP unless you configure TLS (see TLS below); UDP leaves the host directly instead of going through upstream pools. All known limits: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#known-limits).
 - Test: `go test -race ./...` (end-to-end: direct, 3-hop chain, failover, rotation).
 
 ## Access control
@@ -38,7 +38,7 @@ allow *.example.com 443
 deny  *:25
 ```
 
-  Denied SOCKS5 requests get reply code 2, HTTP clients get 403. CIDR and `private` rules match literal IP targets only; a hostname is not resolved by the ACL.
+  Denied SOCKS5 requests get reply code 2, HTTP clients get 403. CIDR and `private` rules match literal IP targets unless you turn on `-acl-resolve` (see "Checking resolved addresses" below).
 
 ## Config, routing and reload
 
@@ -50,7 +50,7 @@ deny  *:25
 
 ## Observability
 
-`-admin 127.0.0.1:9090` (or `"admin"` in the config) serves, without authentication, so keep it private:
+`-admin 127.0.0.1:9090` (or `"admin"` in the config) serves the following. It has no authentication unless you set `-admin-token`, so keep it on a private address:
 
 - `/metrics`: Prometheus text. Connections active/accepted/finished by result (`ok`, `denied`, `auth_failed`, `dial_failed`, `bad_request`), upstream dial-latency histogram, dial failures, bytes in each direction, and per-upstream `up`, in-flight and latency gauges. The registry is about 150 lines in `internal/metrics`, no client library.
 - `/pools`: JSON snapshot of every group: breaker state, reopen time, weight, in-flight, EWMA latency.
