@@ -3,8 +3,10 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"flag"
+	"github.com/omerdikyol/hopper/internal/acl"
 	"github.com/omerdikyol/hopper/internal/pool"
 	"github.com/omerdikyol/hopper/internal/proxy"
 	"github.com/omerdikyol/hopper/internal/upstream"
@@ -23,6 +25,8 @@ func main() {
 	cooldown := flag.Duration("cooldown", 30*time.Second, "first breaker open period; doubles per consecutive failure, up to 10m")
 	threshold := flag.Int("threshold", 1, "consecutive failures that open an upstream's breaker")
 	probe := flag.Duration("probe-interval", 0, "TCP-probe proxy upstreams this often (0 = passive health only)")
+	aclFile := flag.String("acl", "", "ACL rules file (see internal/acl); default allows everything")
+	authFlag := flag.String("auth", "", "require user:pass from clients (prefer env HOPPER_AUTH: flags show up in ps)")
 	flag.Parse()
 
 	var specs []string
@@ -69,5 +73,22 @@ func main() {
 		go pl.Probe(context.Background(), *probe, 3*time.Second)
 	}
 	s := &proxy.Server{Pool: pl, Log: log.Default()}
+	if cred := cmp.Or(*authFlag, os.Getenv("HOPPER_AUTH")); cred != "" {
+		user, pass, ok := strings.Cut(cred, ":")
+		if !ok {
+			log.Fatal("auth must be user:pass")
+		}
+		s.Auth = proxy.NewCredentials(user, pass)
+	}
+	if *aclFile != "" {
+		f, err := os.Open(*aclFile)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if s.ACL, err = acl.Parse(f); err != nil {
+			log.Fatal(err)
+		}
+		f.Close()
+	}
 	log.Fatal(s.Serve(ln))
 }
