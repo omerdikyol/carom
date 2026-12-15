@@ -198,3 +198,19 @@ func TestOnlyTheTrialCanReopenAHalfOpenBreaker(t *testing.T) {
 		t.Fatalf("the trial's failure must reopen with a longer backoff: state=%v trips=%d", a.state, a.trips)
 	}
 }
+
+func TestTrialIsDialledFirstWhateverTheStrategyRanks(t *testing.T) {
+	// round-robin would put b first on this call; the trial member must still lead
+	p, c := breakerPool(t, Options{Cooldown: time.Minute}, "socks5://a:1", "socks5://b:1", "socks5://c:1")
+	a := p.members[0]
+	p.Fail(a)
+	c.advance(2 * time.Minute)
+	p.strat.Rank(p.members, "") // advance the round-robin so it would not start at a
+	ms, trial := p.OrderTrial("")
+	if trial != a || ms[0] != a {
+		t.Fatalf("the member holding the trial must be tried first, got trial=%v first=%v", trial, ms[0].Up.Addr)
+	}
+	if len(ms) != 3 || ms[1] == a || ms[2] == a {
+		t.Fatal("every member must still appear exactly once")
+	}
+}

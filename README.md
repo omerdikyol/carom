@@ -1,23 +1,60 @@
 # carom
 
-A SOCKS5 and HTTP CONNECT proxy in Go that routes each connection through pools of upstream proxies. Standard library only, about 6k lines including tests.
+**Send outbound connections through several proxies, and keep going when one of them dies.**
+
+carom is a SOCKS5 and HTTP proxy you run next to your clients. It forwards each connection through a pool of upstream proxies, takes a failing one out of rotation, and puts it back when it recovers. It is a single static Go binary with no dependencies.
+
+![A terminal session: carom doctor passes, one of two upstreams is killed, 20 of 20 requests still succeed, the breaker opens, the upstream returns and the breaker closes](docs/failover.gif)
+
+That is a real run of [`make demo`](scripts/demo-failover.sh), about 20 seconds. Also as an [asciinema cast](docs/failover.cast).
+
+```sh
+go install github.com/omerdikyol/carom/cmd/carom@latest        # or download a binary from Releases
+carom -upstream 'socks5://10.0.0.1:1080,http://10.0.0.2:3128'   # listens on 127.0.0.1:1080
+curl -x socks5h://127.0.0.1:1080 https://example.com
+```
+
+Check a config before you run it, and watch it while it runs:
+
+```sh
+carom doctor -config carom.json      # validates the config, ACL, TLS pair, and reaches every upstream
+carom top -admin http://127.0.0.1:9090   # live view: state, in-flight, latency per upstream
+```
+
+## What it is for
+
+- Giving a fleet of clients one stable egress address while the proxies, VPN exits or SSH tunnels behind it come and go.
+- Splitting traffic by destination (`*.corp.example` through one group, everything else through another) with one config and a `SIGHUP` reload.
+- Learning how a proxy is built: the parsers are fuzzed, the failure handling is tested end to end, and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) says why each decision was made.
+
+It is not a scraping or block-evasion tool, and nothing in it is designed to be one. It does not rotate identities; it routes and fails over.
+
+## What has been measured
+
+| | |
+|---|---|
+| Requests that failed while one of two upstreams was killed | 0 of 20 in the recording above; 0 of 1002 in the load test ([docs/BENCHMARKS.md](docs/BENCHMARKS.md)) |
+| Breaker open after the upstream died | 33 ms in that load test, with probes on |
+| Runtime dependencies | 0 (standard library only) |
+| Statement coverage of `internal/` | 90.7 %, race detector on; 8 fuzz targets on the parsers |
+| Container image | 15 MB, distroless, non-root (`docker build -t carom .`) |
+
+All load numbers are on loopback, on one machine, so they bound the proxy's own overhead and say nothing about a real network.
+
+## Status
+
+Version 0.1. No known users yet, so every claim above is from tests and benchmarks, not from production. The listener refuses to start on a non-loopback address without authentication. Report security problems as in [SECURITY.md](SECURITY.md).
+
+## Features
 
 - SOCKS5 (CONNECT and UDP ASSOCIATE), HTTP CONNECT and plain `http://` forwarding on one port, optionally over TLS
-- Six pool strategies (round-robin, random, smooth weighted, least-connections, latency-aware EWMA, client-sticky rendezvous hash), per-upstream circuit breakers with exponential backoff, and probes that run a real handshake through each upstream
+- Six pool strategies: round-robin, random, smooth weighted, least-connections, latency-aware (EWMA), client-sticky (rendezvous hash)
+- A circuit breaker per upstream with exponential backoff, and probes that run a real handshake through each upstream
 - Named upstream groups with destination routing, hot reload on `SIGHUP`, graceful drain on `SIGTERM`
-- Listener auth, destination ACLs (with resolve-then-check and address pinning), idle timeouts, connection caps, one dial budget per request, and a refusal to start as an open proxy
+- Listener auth, destination ACLs (with resolve-then-check and address pinning), idle timeouts, connection caps, one dial budget per request
 - Prometheus metrics and a JSON pool view, with no client library
-- Fuzzed parsers, race-tested end-to-end tests including a three-hop chain and TLS; about 90 % statement coverage of `internal/` and a measured load and chaos report ([docs/BENCHMARKS.md](docs/BENCHMARKS.md)); staticcheck and govulncheck clean
-- Docker image (15 MB, distroless, non-root), goreleaser config and a Homebrew formula template
 
-Design notes and the known limits are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
-
-```
-go build -o bin/carom ./cmd/carom && bin/carom -listen 127.0.0.1:1080 \
-  -upstream 'socks5://user:pw@10.0.0.1:1080,http://10.0.0.2:3128,direct'
-curl -x socks5h://127.0.0.1:1080 https://example.com
-curl -x http://127.0.0.1:1080 https://example.com
-```
+## Usage reference
 
 - Upstreams: `direct`, `socks5://[u:p@]host:port`, `http://[u:p@]host:port` (CONNECT). More via `-upstreams-file` (one per line).
 - Strategies (`-strategy`): `roundrobin`, `random`, `weighted` (smooth WRR, `?weight=N` on the upstream URL), `leastconn`, `latency` (EWMA of handshake time), `hash` (weighted rendezvous hashing on client IP, so a client sticks to one upstream). If an upstream fails, the next one is tried within the same request.
@@ -86,3 +123,10 @@ CIDR and `private` rules only see literal IPs. With `-acl-resolve` (or `"acl_res
 ## UDP
 
 SOCKS5 UDP ASSOCIATE is supported (DNS, QUIC, game traffic). The association lives as long as its TCP control connection. Datagrams go through the same auth, ACL (names are resolved and every address checked) and metrics; replies are only passed back from destinations the client has already sent to, and only to the client's own source port. UDP leaves this host directly rather than through upstream pools, and fragmented datagrams are dropped.
+
+## How this was built
+
+carom was built on 2026-12-15 by the repository owner working with AI coding agents (Claude and Gemini models), then reviewed by other agents. That is why the history is dense: 70-odd commits on feature branches in one day, with real timestamps. The commit prefix `CVS-14` refers to a private task board and means nothing outside it.
+
+What backs the code up is checkable, not asserted: `go test -race ./...`, the fuzz targets (`make fuzz`), staticcheck and govulncheck in CI, and the load and chaos harness behind [docs/BENCHMARKS.md](docs/BENCHMARKS.md). The review rounds found real bugs (a numeric-IP ACL bypass, an idle timeout that cut one-way downloads, a half-open trial that could be wasted); the fixes and their regression tests are in the history.
+
