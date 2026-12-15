@@ -1,6 +1,6 @@
 # hopper
 
-A SOCKS5 and HTTP CONNECT proxy in Go that routes each connection through pools of upstream proxies. Standard library only, about 3.5k lines including tests.
+A SOCKS5 and HTTP CONNECT proxy in Go that routes each connection through pools of upstream proxies. Standard library only, about 3.3k lines including tests.
 
 - Six pool strategies (round-robin, random, smooth weighted, least-connections, latency-aware EWMA, client-sticky rendezvous hash), per-upstream circuit breakers with exponential backoff and active probes
 - Named upstream groups with destination routing, hot reload on `SIGHUP`, graceful drain on `SIGTERM`
