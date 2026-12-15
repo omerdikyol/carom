@@ -475,7 +475,7 @@ func relay(c net.Conn, br *bufio.Reader, rc net.Conn, idle time.Duration) (up, d
 			rc.Close()
 			return
 		}
-		if t, ok := dst.(*net.TCPConn); ok {
+		if t, ok := dst.(interface{ CloseWrite() error }); ok { // *net.TCPConn and *tls.Conn
 			t.CloseWrite()
 		} else {
 			dst.Close()

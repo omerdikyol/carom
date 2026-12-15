@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"cmp"
 	"context"
+	"crypto/tls"
 	"flag"
 	"github.com/omerdikyol/hopper/internal/admin"
 	"github.com/omerdikyol/hopper/internal/metrics"
@@ -41,6 +42,9 @@ func main() {
 	maxPerClient := flag.Int("max-conns-per-client", 0, "max concurrent connections per client IP (0 = unlimited)")
 	dialBudget := flag.Duration("dial-budget", 0, "total time to find a working upstream per request (default 30s)")
 	aclResolve := flag.Bool("acl-resolve", false, "resolve hostname targets and apply the ACL to the addresses; direct upstreams connect to the checked address")
+	tlsCert := flag.String("tls-cert", "", "serve the proxy and admin listeners over TLS with this certificate (re-read on SIGHUP)")
+	tlsKey := flag.String("tls-key", "", "private key for -tls-cert")
+	adminToken := flag.String("admin-token", "", "require this bearer token on /metrics and /pools (prefer env HOPPER_ADMIN_TOKEN); /healthz stays open")
 	authFlag := flag.String("auth", "", "require user:pass from clients (prefer env HOPPER_AUTH: flags show up in ps)")
 	flag.Parse()
 
@@ -111,6 +115,17 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	var certs *certStore
+	if cert, key := cmp.Or(*tlsCert, cfg.TLS.Cert), cmp.Or(*tlsKey, cfg.TLS.Key); cert != "" || key != "" {
+		if cert == "" || key == "" {
+			log.Fatal("tls needs both a certificate and a key")
+		}
+		certs = &certStore{cert: cert, key: key}
+		if err := certs.reload(); err != nil {
+			log.Fatal(err)
+		}
+		ln = tls.NewListener(ln, certs.config())
+	}
 	log.Printf("hopper listening on %s, %d group(s)", ln.Addr(), len(cfg.Groups))
 
 	if a := cmp.Or(*adminAddr, cfg.Admin); a != "" {
@@ -119,7 +134,11 @@ func main() {
 			log.Fatal(err)
 		}
 		log.Printf("admin on %s (/metrics /pools /healthz)", aln.Addr())
-		go http.Serve(aln, admin.Handler(m, func() map[string]*pool.Pool { return router.Load().Pools() }))
+		if certs != nil {
+			aln = tls.NewListener(aln, certs.config())
+		}
+		go http.Serve(aln, admin.Handler(m, func() map[string]*pool.Pool { return router.Load().Pools() },
+			cmp.Or(*adminToken, os.Getenv("HOPPER_ADMIN_TOKEN"))))
 	}
 
 	sig := make(chan os.Signal, 1)
@@ -135,6 +154,13 @@ func main() {
 			return
 		case s := <-sig:
 			if s == syscall.SIGHUP {
+				if certs != nil {
+					if err := certs.reload(); err != nil {
+						log.Printf("certificate reload failed, keeping the old one: %v", err)
+					} else {
+						log.Printf("certificate reloaded")
+					}
+				}
 				c, err := loadCfg()
 				if err == nil {
 					err = apply(c)
@@ -206,4 +232,27 @@ func flagConfig(upFlag, file, strategy string, cooldown time.Duration, threshold
 	data := config.Group{Upstreams: specs, Strategy: strategy, Cooldown: config.Duration(cooldown),
 		Threshold: threshold, ProbeInterval: config.Duration(probe), ProbeTarget: probeTarget}
 	return config.FromGroup("default", data)
+}
+
+// certStore serves the current certificate and lets SIGHUP swap it, so
+// renewals (certbot, ACME) need no restart.
+type certStore struct {
+	cert, key string
+	cur       atomic.Pointer[tls.Certificate]
+}
+
+func (c *certStore) reload() error {
+	pair, err := tls.LoadX509KeyPair(c.cert, c.key)
+	if err != nil {
+		return err
+	}
+	c.cur.Store(&pair)
+	return nil
+}
+
+func (c *certStore) config() *tls.Config {
+	return &tls.Config{
+		MinVersion:     tls.VersionTLS12,
+		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return c.cur.Load(), nil },
+	}
 }

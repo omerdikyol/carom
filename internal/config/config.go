@@ -44,9 +44,17 @@ type Config struct {
 	ACLResolve   bool             `json:"acl_resolve"` // resolve hostnames and ACL-check the addresses (startup only)
 	DrainTimeout Duration         `json:"drain_timeout"`
 	DefaultGroup string           `json:"default_group"`
+	TLS          TLS              `json:"tls"`
 	Limits       Limits           `json:"limits"`
 	Groups       map[string]Group `json:"groups"`
 	Routes       []Route          `json:"routes"`
+}
+
+// TLS terminates TLS on the proxy listener (HTTPS proxy: CONNECT or SOCKS5
+// inside TLS) and on the admin listener. The pair is re-read on SIGHUP.
+type TLS struct {
+	Cert string `json:"cert"`
+	Key  string `json:"key"`
 }
 
 // Limits protect the proxy itself. Zero means unlimited (dial_budget: 30s).
@@ -101,6 +109,9 @@ func Load(path string) (*Config, error) {
 func (c *Config) validate() error {
 	if len(c.Groups) == 0 {
 		return errors.New("need at least one group")
+	}
+	if (c.TLS.Cert == "") != (c.TLS.Key == "") {
+		return errors.New("tls needs both cert and key")
 	}
 	if l := c.Limits; l.MaxConns < 0 || l.MaxPerClient < 0 || l.IdleTimeout < 0 || l.DialBudget < 0 || c.DrainTimeout < 0 {
 		return errors.New("limits must not be negative")

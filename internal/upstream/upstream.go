@@ -4,12 +4,15 @@ package upstream
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -22,7 +25,8 @@ type Upstream struct {
 	Scheme string // direct | socks5 | http
 	Addr   string
 	User   *url.Userinfo
-	Weight int // relative share for weighted strategies, from ?weight=N (default 1)
+	TLS    *tls.Config // https:// upstreams only: TLS to the proxy, then CONNECT
+	Weight int         // relative share for weighted strategies, from ?weight=N (default 1)
 }
 
 func Parse(s string) (*Upstream, error) {
@@ -34,9 +38,9 @@ func Parse(s string) (*Upstream, error) {
 		return nil, fmt.Errorf("bad upstream %q", s)
 	}
 	switch u.Scheme {
-	case "socks5", "http":
+	case "socks5", "http", "https":
 	default:
-		return nil, fmt.Errorf("bad upstream %q: scheme must be socks5, http or direct", s)
+		return nil, fmt.Errorf("bad upstream %q: scheme must be socks5, http, https or direct", s)
 	}
 	if _, _, err := net.SplitHostPort(u.Host); err != nil {
 		return nil, fmt.Errorf("bad upstream %q: need host:port", s)
@@ -49,8 +53,25 @@ func Parse(s string) (*Upstream, error) {
 		}
 		weight = n
 	}
+	up := &Upstream{Scheme: u.Scheme, Addr: u.Host, User: u.User, Weight: weight}
+	if u.Scheme == "https" {
+		host, _, _ := net.SplitHostPort(u.Host)
+		up.TLS = &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
+		if ca := u.Query().Get("ca"); ca != "" { // private CA for this proxy
+			pem, err := os.ReadFile(ca)
+			if err != nil {
+				return nil, fmt.Errorf("bad upstream %q: %w", s, err)
+			}
+			roots := x509.NewCertPool()
+			if !roots.AppendCertsFromPEM(pem) {
+				return nil, fmt.Errorf("bad upstream %q: no certificates in %s", s, ca)
+			}
+			up.TLS.RootCAs = roots
+		}
+	}
 	u.RawQuery = ""
-	return &Upstream{Raw: u.Redacted(), Scheme: u.Scheme, Addr: u.Host, User: u.User, Weight: weight}, nil
+	up.Raw = u.Redacted()
+	return up, nil
 }
 
 // TargetError marks a failure of the destination, not of the upstream: the hop
@@ -66,19 +87,27 @@ func (u *Upstream) Dial(ctx context.Context, target string) (net.Conn, error) {
 		}
 		return c, nil
 	}
-	c, err := d.DialContext(ctx, "tcp", u.Addr)
+	tc, err := d.DialContext(ctx, "tcp", u.Addr)
 	if err != nil {
 		return nil, err
 	}
+	var c net.Conn = tc
 	dl := time.Now().Add(15 * time.Second)
 	if d, ok := ctx.Deadline(); ok && d.Before(dl) {
 		dl = d
 	}
 	c.SetDeadline(dl)
 	stop := context.AfterFunc(ctx, func() { c.SetDeadline(time.Now()) }) // cancel = abort the handshake now
-	if u.Scheme == "socks5" {
+	switch u.Scheme {
+	case "socks5":
 		err = socks5Connect(c, u.User, target)
-	} else {
+	case "https":
+		tlsConn := tls.Client(c, u.TLS)
+		c = tlsConn // closing c now closes the TLS layer and the socket
+		if err = tlsConn.HandshakeContext(ctx); err == nil {
+			err = httpConnect(c, u.User, target)
+		}
+	default:
 		err = httpConnect(c, u.User, target)
 	}
 	if !stop() { // the cancel callback already ran or is running: the conn's deadline is poisoned
