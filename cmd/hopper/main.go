@@ -3,6 +3,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"flag"
 	"github.com/omerdikyol/hopper/internal/pool"
 	"github.com/omerdikyol/hopper/internal/proxy"
@@ -19,7 +20,9 @@ func main() {
 	upFlag := flag.String("upstream", "direct", "comma-separated upstreams: direct, socks5://[u:p@]host:port, http://[u:p@]host:port")
 	file := flag.String("upstreams-file", "", "file with one upstream per line (# comments), added to -upstream")
 	strategy := flag.String("strategy", "roundrobin", "roundrobin | random | weighted | leastconn | latency | hash (sticky per client IP)")
-	cooldown := flag.Duration("cooldown", 30*time.Second, "how long a failing upstream is sidelined")
+	cooldown := flag.Duration("cooldown", 30*time.Second, "first breaker open period; doubles per consecutive failure, up to 10m")
+	threshold := flag.Int("threshold", 1, "consecutive failures that open an upstream's breaker")
+	probe := flag.Duration("probe-interval", 0, "TCP-probe proxy upstreams this often (0 = passive health only)")
 	flag.Parse()
 
 	var specs []string
@@ -61,6 +64,10 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	s := &proxy.Server{Pool: pool.New(ups, strat, *cooldown), Log: log.Default()}
+	pl := pool.New(ups, strat, pool.Options{Threshold: *threshold, Cooldown: *cooldown})
+	if *probe > 0 {
+		go pl.Probe(context.Background(), *probe, 3*time.Second)
+	}
+	s := &proxy.Server{Pool: pl, Log: log.Default()}
 	log.Fatal(s.Serve(ln))
 }

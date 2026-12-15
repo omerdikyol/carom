@@ -34,7 +34,7 @@ func firsts(p *Pool, n int, key string) []string {
 }
 
 func TestRoundRobinRotates(t *testing.T) {
-	p := New(ups(t, "socks5://a:1", "socks5://b:1", "socks5://c:1"), &RoundRobin{}, time.Second)
+	p := New(ups(t, "socks5://a:1", "socks5://b:1", "socks5://c:1"), &RoundRobin{}, Options{Cooldown: time.Second})
 	got := firsts(p, 4, "")
 	want := []string{"a:1", "b:1", "c:1", "a:1"}
 	for i := range want {
@@ -44,27 +44,8 @@ func TestRoundRobinRotates(t *testing.T) {
 	}
 }
 
-func TestCooldownSidelinesThenExpires(t *testing.T) {
-	p := New(ups(t, "socks5://a:1", "socks5://b:1"), &RoundRobin{}, time.Minute)
-	now := time.Now()
-	p.now = func() time.Time { return now }
-	p.Fail(p.members[0])
-	for i := 0; i < 3; i++ {
-		if o := p.Order(""); o[0].Up.Addr != "b:1" || o[1].Up.Addr != "a:1" {
-			t.Fatalf("down member must sort last, got %s,%s", o[0].Up.Addr, o[1].Up.Addr)
-		}
-	}
-	if p.Down() != 1 {
-		t.Fatal("want 1 down")
-	}
-	p.now = func() time.Time { return now.Add(2 * time.Minute) }
-	if p.Down() != 0 {
-		t.Fatal("cooldown should have expired")
-	}
-}
-
 func TestWeightedIsSmoothAndProportional(t *testing.T) {
-	p := New(ups(t, "socks5://a:1?weight=5", "socks5://b:1?weight=1", "socks5://c:1?weight=1"), &Weighted{cur: map[*Member]int{}}, time.Second)
+	p := New(ups(t, "socks5://a:1?weight=5", "socks5://b:1?weight=1", "socks5://c:1?weight=1"), &Weighted{cur: map[*Member]int{}}, Options{Cooldown: time.Second})
 	got := firsts(p, 7, "")
 	count := map[string]int{}
 	for _, a := range got {
@@ -91,7 +72,7 @@ func TestWeightedIsSmoothAndProportional(t *testing.T) {
 }
 
 func TestLeastConnPrefersIdle(t *testing.T) {
-	p := New(ups(t, "socks5://a:1", "socks5://b:1"), LeastConn{}, time.Second)
+	p := New(ups(t, "socks5://a:1", "socks5://b:1"), LeastConn{}, Options{Cooldown: time.Second})
 	rel := p.members[0].Acquire()
 	if p.Order("")[0].Up.Addr != "b:1" {
 		t.Fatal("busy member should rank second")
@@ -104,7 +85,7 @@ func TestLeastConnPrefersIdle(t *testing.T) {
 }
 
 func TestLatencyPrefersFastAndSamplesUnknown(t *testing.T) {
-	p := New(ups(t, "socks5://slow:1", "socks5://fast:1", "socks5://new:1"), Latency{}, time.Second)
+	p := New(ups(t, "socks5://slow:1", "socks5://fast:1", "socks5://new:1"), Latency{}, Options{Cooldown: time.Second})
 	p.Success(p.members[0], 200*time.Millisecond)
 	p.Success(p.members[1], 5*time.Millisecond)
 	o := p.Order("")
@@ -121,8 +102,8 @@ func TestLatencyPrefersFastAndSamplesUnknown(t *testing.T) {
 
 func TestHashIsStickyAndMinimallyDisruptive(t *testing.T) {
 	all := ups(t, "socks5://a:1", "socks5://b:1", "socks5://c:1", "socks5://d:1")
-	full := New(all, Hash{}, time.Second)
-	without := New(all[:3], Hash{}, time.Second) // d removed
+	full := New(all, Hash{}, Options{Cooldown: time.Second})
+	without := New(all[:3], Hash{}, Options{Cooldown: time.Second}) // d removed
 	moved, onD := 0, 0
 	for i := 0; i < 500; i++ {
 		key := "10.0.0." + strconv.Itoa(i)
@@ -164,7 +145,7 @@ func BenchmarkOrder(b *testing.B) {
 				specs = append(specs, u)
 			}
 			st, _ := ParseStrategy(name)
-			p := New(specs, st, time.Second)
+			p := New(specs, st, Options{Cooldown: time.Second})
 			b.ReportAllocs()
 			for i := 0; i < b.N; i++ {
 				p.Order("10.1.2.3")

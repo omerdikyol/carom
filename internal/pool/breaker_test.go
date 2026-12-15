@@ -1,0 +1,132 @@
+package pool
+
+import (
+	"errors"
+	"testing"
+	"time"
+)
+
+type clock struct{ t time.Time }
+
+func (c *clock) now() time.Time          { return c.t }
+func (c *clock) advance(d time.Duration) { c.t = c.t.Add(d) }
+
+func breakerPool(t *testing.T, opt Options, specs ...string) (*Pool, *clock) {
+	p := New(ups(t, specs...), &RoundRobin{}, opt)
+	c := &clock{t: time.Unix(1_000_000, 0)}
+	p.now = c.now
+	return p, c
+}
+
+func TestThresholdNeedsConsecutiveFailures(t *testing.T) {
+	p, _ := breakerPool(t, Options{Threshold: 3, Cooldown: time.Minute}, "socks5://a:1")
+	m := p.members[0]
+	p.Fail(m)
+	p.Fail(m)
+	p.Success(m, time.Millisecond) // resets the streak
+	p.Fail(m)
+	p.Fail(m)
+	if m.state != Closed {
+		t.Fatalf("2 consecutive failures after a success must not open, state=%v", m.state)
+	}
+	p.Fail(m)
+	if m.state != Open {
+		t.Fatalf("3rd consecutive failure must open, state=%v", m.state)
+	}
+}
+
+func TestOpenHalfOpenSingleTrialAndRecovery(t *testing.T) {
+	p, c := breakerPool(t, Options{Cooldown: time.Minute}, "socks5://a:1", "socks5://b:1")
+	a, b := p.members[0], p.members[1]
+	p.Fail(a)
+	if o := p.Order(""); o[len(o)-1] != a {
+		t.Fatal("open member must be held back to last")
+	}
+	c.advance(61 * time.Second)
+	p.Order("")
+	if a.trialAt.IsZero() {
+		t.Fatal("first caller after the open period must get the trial")
+	}
+	if a.state != HalfOpen {
+		t.Fatalf("want half-open, got %v", a.state)
+	}
+	for i := 0; i < 3; i++ {
+		if o := p.Order(""); o[len(o)-1] != a || o[0] != b {
+			t.Fatal("while the trial is out, nobody else may get it")
+		}
+	}
+	p.Success(a, time.Millisecond)
+	if a.state != Closed || a.trips != 0 {
+		t.Fatalf("successful trial must close and reset backoff, got %v trips=%d", a.state, a.trips)
+	}
+}
+
+func TestFailedTrialDoublesBackoffAndCaps(t *testing.T) {
+	p, c := breakerPool(t, Options{Cooldown: time.Minute, MaxBackoff: 5 * time.Minute}, "socks5://a:1")
+	a := p.members[0]
+	want := []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 5 * time.Minute, 5 * time.Minute}
+	for i, w := range want {
+		p.Fail(a)
+		if got := a.openUntil.Sub(c.now()); got != w {
+			t.Fatalf("trip %d: open for %v, want %v", i, got, w)
+		}
+		c.advance(w + time.Second)
+		p.Order("") // -> half-open
+		if a.state != HalfOpen {
+			t.Fatalf("trip %d: want half-open", i)
+		}
+	}
+}
+
+func TestFailOnHeldMemberDoesNotEscalate(t *testing.T) {
+	p, c := breakerPool(t, Options{Cooldown: time.Minute}, "socks5://a:1")
+	a := p.members[0]
+	p.Fail(a)
+	until := a.openUntil
+	c.advance(time.Second)
+	p.Fail(a) // last-resort attempt while open
+	if !a.openUntil.Equal(until) || a.trips != 1 {
+		t.Fatal("failing while open must not extend or escalate")
+	}
+}
+
+func TestTrialExpiresIfNeverDialled(t *testing.T) {
+	p, c := breakerPool(t, Options{Cooldown: time.Minute}, "socks5://a:1", "socks5://b:1")
+	a := p.members[0]
+	p.Fail(a)
+	c.advance(2 * time.Minute)
+	p.Order("") // hands the trial out, caller never dials it
+	c.advance(trialTimeout + time.Second)
+	found := false
+	for _, m := range p.Order("")[:2] {
+		found = found || m == a
+	}
+	if !found || a.trialAt.IsZero() {
+		t.Fatal("a stale trial must be offered again")
+	}
+}
+
+func TestProbeOpensDeadAndReleasesRecovered(t *testing.T) {
+	p, c := breakerPool(t, Options{Cooldown: time.Hour}, "socks5://a:1", "direct")
+	a := p.members[0]
+	down := true
+	check := func(*Member) error {
+		if down {
+			return errors.New("refused")
+		}
+		return nil
+	}
+	p.probeOnce(check)
+	if a.state != Open {
+		t.Fatal("failed probe must open the breaker")
+	}
+	if p.members[1].state != Closed {
+		t.Fatal("direct members are never probed")
+	}
+	down = false
+	p.probeOnce(check)
+	p.Order("") // open period was cut short, so this promotes to half-open
+	if a.state != HalfOpen {
+		t.Fatalf("recovered probe must allow a trial now, state=%v (clock %v)", a.state, c.now())
+	}
+}

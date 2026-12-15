@@ -10,6 +10,7 @@ curl -x http://127.0.0.1:1080 https://example.com
 ```
 
 - Upstreams: `direct`, `socks5://[u:p@]host:port`, `http://[u:p@]host:port` (CONNECT). More via `-upstreams-file` (one per line).
-- Strategies (`-strategy`): `roundrobin`, `random`, `weighted` (smooth WRR, `?weight=N` on the upstream URL), `leastconn`, `latency` (EWMA of handshake time), `hash` (weighted rendezvous hashing on client IP, so a client sticks to one upstream). A failed dial sidelines that upstream for `-cooldown` (default 30s) and the next one is tried in the same request.
+- Strategies (`-strategy`): `roundrobin`, `random`, `weighted` (smooth WRR, `?weight=N` on the upstream URL), `leastconn`, `latency` (EWMA of handshake time), `hash` (weighted rendezvous hashing on client IP, so a client sticks to one upstream). If an upstream fails, the next one is tried within the same request.
+- Health: each upstream has a circuit breaker. `-threshold` consecutive failures open it for `-cooldown` (default 30s), doubling per consecutive failure up to 10m. After that one trial connection is let through (half-open): success closes it, failure reopens it. `-probe-interval` adds active TCP probes so dead hops open before traffic finds them and recovered ones are retried right away. A destination that is down never counts against an upstream.
 - Limits: TCP CONNECT only (no UDP ASSOCIATE/BIND, no plain-HTTP forwarding, no idle timeout on tunnels); the listener has no auth, so keep it on loopback; health is passive, no probing.
 - Test: `go test -race ./...` (end-to-end: direct, 3-hop chain, failover, rotation).
