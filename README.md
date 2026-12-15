@@ -1,12 +1,14 @@
 # hopper
 
-A SOCKS5 and HTTP CONNECT proxy in Go that routes each connection through pools of upstream proxies. Standard library only, about 3.3k lines including tests.
+A SOCKS5 and HTTP CONNECT proxy in Go that routes each connection through pools of upstream proxies. Standard library only, about 6k lines including tests.
 
-- Six pool strategies (round-robin, random, smooth weighted, least-connections, latency-aware EWMA, client-sticky rendezvous hash), per-upstream circuit breakers with exponential backoff and active probes
+- SOCKS5 (CONNECT and UDP ASSOCIATE), HTTP CONNECT and plain `http://` forwarding on one port, optionally over TLS
+- Six pool strategies (round-robin, random, smooth weighted, least-connections, latency-aware EWMA, client-sticky rendezvous hash), per-upstream circuit breakers with exponential backoff, and probes that run a real handshake through each upstream
 - Named upstream groups with destination routing, hot reload on `SIGHUP`, graceful drain on `SIGTERM`
-- Listener auth, destination ACLs, idle timeouts, connection caps, one dial budget per request
+- Listener auth, destination ACLs (with resolve-then-check and address pinning), idle timeouts, connection caps, one dial budget per request, and a refusal to start as an open proxy
 - Prometheus metrics and a JSON pool view, with no client library
-- Fuzzed parsers, race-tested end-to-end tests including a three-hop proxy chain; about 1.4 GB/s through one tunnel on loopback (`make bench`, Apple silicon)
+- Fuzzed parsers, race-tested end-to-end tests including a three-hop chain and TLS; about 90 % statement coverage of `internal/` and a measured load and chaos report ([docs/BENCHMARKS.md](docs/BENCHMARKS.md)); staticcheck and govulncheck clean
+- Docker image (15 MB, distroless, non-root), goreleaser config and a Homebrew formula template
 
 Design notes and the known limits are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 

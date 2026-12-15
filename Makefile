@@ -11,6 +11,7 @@ FUZZ_TIME ?= 15s
 fuzz:
 	go test ./internal/proxy -run '^$$' -fuzz '^FuzzSocks5Accept$$' -fuzztime $(FUZZ_TIME)
 	go test ./internal/proxy -run '^$$' -fuzz '^FuzzConnectAccept$$' -fuzztime $(FUZZ_TIME)
+	go test ./internal/proxy -run '^$$' -fuzz '^FuzzParseUDPHeader$$' -fuzztime $(FUZZ_TIME)
 	go test ./internal/upstream -run '^$$' -fuzz '^FuzzParse$$' -fuzztime $(FUZZ_TIME)
 	go test ./internal/upstream -run '^$$' -fuzz '^FuzzValidHost$$' -fuzztime $(FUZZ_TIME)
 	go test ./internal/config -run '^$$' -fuzz '^FuzzParse$$' -fuzztime $(FUZZ_TIME)

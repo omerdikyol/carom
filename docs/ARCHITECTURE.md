@@ -16,7 +16,7 @@
 | Package | Responsibility |
 |---|---|
 | `cmd/hopper` | Flags, config loading, SIGHUP reload, signal-driven drain. Flag mode is turned into a one-group config so both modes share one code path. |
-| `internal/proxy` | Listener, protocol sniffing (first byte `0x05` = SOCKS5, anything else = HTTP), the two server-side handshakes, auth, ACL enforcement, relay, connection tracking, limits, graceful shutdown. |
+| `internal/proxy` | (`udp.go`: UDP ASSOCIATE.) Listener, protocol sniffing (first byte `0x05` = SOCKS5, anything else = HTTP), the two server-side handshakes, auth, ACL enforcement, relay, connection tracking, limits, graceful shutdown. |
 | `internal/upstream` | One hop: `direct`, SOCKS5 client (RFC 1928/1929) or HTTP CONNECT client. Classifies errors into *upstream* failures and *destination* failures (`TargetError`). |
 | `internal/pool` | Members, strategies, circuit breaker, active probes, snapshots. |
 | `internal/config` | Strict JSON schema, validation, building named groups and the destination router. |
