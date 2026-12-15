@@ -31,7 +31,10 @@ func (p *Pool) probeWith(ctx context.Context, interval time.Duration, check func
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
-		p.probeOnce(check)
+		if ctx.Err() != nil {
+			return
+		}
+		p.probeOnce(ctx, check)
 		select {
 		case <-ctx.Done():
 			return
@@ -40,7 +43,7 @@ func (p *Pool) probeWith(ctx context.Context, interval time.Duration, check func
 	}
 }
 
-func (p *Pool) probeOnce(check func(*Member) error) {
+func (p *Pool) probeOnce(ctx context.Context, check func(*Member) error) {
 	var wg sync.WaitGroup
 	for _, m := range p.members {
 		if m.Up.Scheme == "direct" {
@@ -50,7 +53,9 @@ func (p *Pool) probeOnce(check func(*Member) error) {
 		go func() {
 			defer wg.Done()
 			if err := check(m); err != nil {
-				p.Fail(m)
+				if ctx.Err() == nil { // a cancelled probe says nothing about the upstream
+					p.Fail(m)
+				}
 				return
 			}
 			p.mu.Lock()

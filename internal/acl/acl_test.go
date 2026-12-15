@@ -92,3 +92,15 @@ func FuzzGlobMatch(f *testing.F) {
 	f.Add("*.a.com", "x.a.com")
 	f.Fuzz(func(t *testing.T, pat, s string) { globMatch(pat, s) }) // must not panic or hang
 }
+
+func TestRulesAreNormalizedLikeTargets(t *testing.T) {
+	a := mustParse(t, "deny ::ffff:10.0.0.1\ndeny ::ffff:192.168.0.0/112\ndeny evil.com.\ndeny *.bad.org.\n")
+	for _, host := range []string{"10.0.0.1", "::ffff:10.0.0.1", "192.168.5.5", "evil.com", "evil.com.", "x.bad.org", "bad.org."} {
+		if ok, _ := a.Allowed(host, 80); ok {
+			t.Errorf("%s should be denied", host)
+		}
+	}
+	if ok, _ := a.Allowed("10.0.0.2", 80); !ok {
+		t.Error("10.0.0.2 should be allowed")
+	}
+}

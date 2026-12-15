@@ -75,10 +75,15 @@ func (u *Upstream) Dial(ctx context.Context, target string) (net.Conn, error) {
 		dl = d
 	}
 	c.SetDeadline(dl)
+	stop := context.AfterFunc(ctx, func() { c.SetDeadline(time.Now()) }) // cancel = abort the handshake now
 	if u.Scheme == "socks5" {
 		err = socks5Connect(c, u.User, target)
 	} else {
 		err = httpConnect(c, u.User, target)
+	}
+	if !stop() { // the cancel callback already ran or is running: the conn's deadline is poisoned
+		c.Close()
+		return nil, context.Cause(ctx)
 	}
 	if err != nil {
 		c.Close()
@@ -97,6 +102,15 @@ func ValidHost(h string) bool {
 	}
 	if net.ParseIP(h) != nil {
 		return true
+	}
+	// A name whose last label is numeric ("2130706433", "0x7f000001", "127.1",
+	// "0177.0.0.1") is an IPv4 literal in the legacy inet_aton forms that
+	// libc resolvers and many proxies accept. It would slip past IP/CIDR ACL
+	// rules, which only see canonical dotted quads, so only the canonical form
+	// (handled above) is allowed. No real TLD is numeric.
+	last := h[strings.LastIndexByte(h, '.')+1:]
+	if numericLabel(last) {
+		return false
 	}
 	for i := 0; i < len(h); i++ {
 		// controls, space and DEL end a request line; the rest are URL/authority
@@ -239,4 +253,27 @@ func httpConnect(c net.Conn, user *url.Userinfo, target string) error {
 		return err
 	}
 	return nil
+}
+
+// numericLabel reports whether l is all decimal digits or 0x-prefixed hex.
+func numericLabel(l string) bool {
+	if l == "" {
+		return false
+	}
+	if len(l) > 2 && (l[:2] == "0x" || l[:2] == "0X") {
+		l = l[2:]
+		for i := 0; i < len(l); i++ {
+			c := l[i] | 0x20
+			if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+				return false
+			}
+		}
+		return true
+	}
+	for i := 0; i < len(l); i++ {
+		if l[i] < '0' || l[i] > '9' {
+			return false
+		}
+	}
+	return true
 }

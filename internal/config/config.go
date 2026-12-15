@@ -98,7 +98,7 @@ func (c *Config) validate() error {
 	if len(c.Groups) == 0 {
 		return errors.New("need at least one group")
 	}
-	if l := c.Limits; l.MaxConns < 0 || l.MaxPerClient < 0 || l.IdleTimeout < 0 || l.DialBudget < 0 {
+	if l := c.Limits; l.MaxConns < 0 || l.MaxPerClient < 0 || l.IdleTimeout < 0 || l.DialBudget < 0 || c.DrainTimeout < 0 {
 		return errors.New("limits must not be negative")
 	}
 	names := make([]string, 0, len(c.Groups))

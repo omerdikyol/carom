@@ -1,6 +1,10 @@
 package upstream
 
-import "testing"
+import (
+	"net"
+	"strings"
+	"testing"
+)
 
 func FuzzParse(f *testing.F) {
 	for _, s := range []string{"direct", "socks5://u:p@h:1?weight=3", "http://h:80", "socks5://[::1]:1080", "ftp://x:1", "socks5://h", "http://h:1?weight=0"} {
@@ -27,6 +31,9 @@ func FuzzValidHost(f *testing.F) {
 	f.Fuzz(func(t *testing.T, h string) {
 		if !ValidHost(h) {
 			return
+		}
+		if net.ParseIP(h) == nil && numericLabel(h[strings.LastIndexByte(h, '.')+1:]) {
+			t.Fatalf("ValidHost(%q) allowed a non-canonical numeric host", h)
 		}
 		for i := 0; i < len(h); i++ {
 			if h[i] <= 0x20 || h[i] == 0x7f { // nothing that could end a request line may pass

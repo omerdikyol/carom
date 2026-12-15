@@ -74,8 +74,10 @@ type Options struct {
 
 // trialTimeout bounds how long a handed-out half-open trial blocks other
 // trials; it covers the case where Order picked the member but a faster
-// member answered first, so the trial was never dialled.
-const trialTimeout = 10 * time.Second
+// member answered first, so the trial was never dialled. It is longer than the
+// default dial budget (30s) so a slow trial is not overtaken by a second one
+// whose result the first would then overwrite.
+const trialTimeout = 35 * time.Second
 
 // Pool hands out upstreams ordered by a Strategy and protects them with a
 // per-member circuit breaker. Health is passive (learned from real dials)

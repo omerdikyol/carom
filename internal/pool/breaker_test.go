@@ -1,7 +1,9 @@
 package pool
 
 import (
+	"context"
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -116,7 +118,7 @@ func TestProbeOpensDeadAndReleasesRecovered(t *testing.T) {
 		}
 		return nil
 	}
-	p.probeOnce(check)
+	p.probeOnce(context.Background(), check)
 	if a.state != Open {
 		t.Fatal("failed probe must open the breaker")
 	}
@@ -124,9 +126,47 @@ func TestProbeOpensDeadAndReleasesRecovered(t *testing.T) {
 		t.Fatal("direct members are never probed")
 	}
 	down = false
-	p.probeOnce(check)
+	p.probeOnce(context.Background(), check)
 	p.Order("") // open period was cut short, so this promotes to half-open
 	if a.state != HalfOpen {
 		t.Fatalf("recovered probe must allow a trial now, state=%v (clock %v)", a.state, c.now())
 	}
+}
+
+func TestCancelledProbeDoesNotTripBreakers(t *testing.T) {
+	p, _ := breakerPool(t, Options{Cooldown: time.Hour}, "socks5://a:1")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	p.probeOnce(ctx, func(*Member) error { return context.Canceled })
+	if p.members[0].state != Closed {
+		t.Fatal("probes cancelled by a reload must not open breakers")
+	}
+}
+
+func TestSortingStrategiesTolerateMovingCounters(t *testing.T) {
+	var specs []string
+	for i := 0; i < 40; i++ {
+		specs = append(specs, "socks5://h"+strconv.Itoa(i)+":1")
+	}
+	p := New(ups(t, specs...), LeastConn{}, Options{})
+	stop := make(chan struct{})
+	for _, m := range p.members {
+		go func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					m.Acquire()()
+					m.observe(time.Millisecond)
+				}
+			}
+		}()
+	}
+	for i := 0; i < 2000; i++ {
+		if len(p.Order("")) != 40 {
+			t.Fatal("lost members while ranking")
+		}
+	}
+	close(stop)
 }

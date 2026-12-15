@@ -90,8 +90,7 @@ func main() {
 			r.Close()
 			return err
 		}
-		srv.SetACL(a)
-		srv.SetRouter(r)
+		srv.SetPolicy(r, a)
 		if old := router.Swap(r); old != nil {
 			old.Close() // stop the old pools' probes; their connections finish on their own
 		}
@@ -149,6 +148,7 @@ func main() {
 			ctx, cancel := context.WithTimeout(context.Background(), drain)
 			err := srv.Shutdown(ctx)
 			cancel()
+			router.Load().Close()
 			if err != nil {
 				log.Printf("shutdown: %v (remaining connections closed)", err)
 			}
@@ -195,6 +195,9 @@ func flagConfig(upFlag, file, strategy string, cooldown time.Duration, threshold
 			if l := strings.TrimSpace(sc.Text()); l != "" && !strings.HasPrefix(l, "#") {
 				specs = append(specs, l)
 			}
+		}
+		if err := sc.Err(); err != nil {
+			return nil, err
 		}
 	}
 	data := config.Group{Upstreams: specs, Strategy: strategy, Cooldown: config.Duration(cooldown),

@@ -35,11 +35,14 @@ type Server struct {
 	MaxPerClient int           // concurrent client connections per client IP
 	DialBudget   time.Duration // total time to find a working upstream for one request
 
-	router atomic.Pointer[routerBox]
-	rules  atomic.Pointer[acl.ACL]
+	policy atomic.Pointer[policy]
+	polMu  sync.Mutex // serialises SetRouter/SetACL read-modify-write
 
 	mu      sync.Mutex
-	closing bool
+	closing bool // no new client connections
+	forced  bool // drain deadline passed: no new upstream connections either
+	force   context.Context
+	cancel  context.CancelFunc
 	lns     []net.Listener
 	conns   map[net.Conn]struct{}
 	nconn   int
@@ -52,39 +55,65 @@ type Server struct {
 // connections see the new pools, running ones finish on the old.
 type Router interface{ Pool(host string) *pool.Pool }
 
-type routerBox struct{ Router }
+// policy is what a connection is checked and routed with. The router and the
+// ACL are swapped together and loaded once per connection, so a reload can
+// never be seen half applied (new ACL with old routes, or the reverse).
+type policy struct {
+	router Router
+	acl    *acl.ACL
+}
 
-// SetRouter installs (or replaces) the router; safe to call while serving.
-func (s *Server) SetRouter(r Router) { s.router.Store(&routerBox{r}) }
+func (s *Server) loadPolicy() policy {
+	if p := s.policy.Load(); p != nil {
+		return *p
+	}
+	return policy{}
+}
 
-// SetACL replaces the ACL while serving (nil allows everything).
-func (s *Server) SetACL(a *acl.ACL) {
+// SetPolicy installs a router and ACL atomically; safe while serving. A nil
+// ACL allows everything.
+func (s *Server) SetPolicy(r Router, a *acl.ACL) {
 	if a == nil {
 		a = &acl.ACL{}
 	}
-	s.rules.Store(a)
+	s.policy.Store(&policy{r, a})
 }
 
-func (s *Server) acl() *acl.ACL {
-	if a := s.rules.Load(); a != nil {
-		return a
-	}
-	return s.ACL
+// SetRouter replaces only the router, keeping the current ACL.
+func (s *Server) SetRouter(r Router) {
+	s.polMu.Lock()
+	defer s.polMu.Unlock()
+	s.SetPolicy(r, s.loadPolicy().acl)
 }
 
-func (s *Server) poolFor(host string) *pool.Pool {
-	if b := s.router.Load(); b != nil {
-		return b.Pool(host)
+// SetACL replaces only the ACL, keeping the current router.
+func (s *Server) SetACL(a *acl.ACL) {
+	s.polMu.Lock()
+	defer s.polMu.Unlock()
+	s.SetPolicy(s.loadPolicy().router, a)
+}
+
+func (p policy) rules(fallback *acl.ACL) *acl.ACL {
+	if p.acl != nil {
+		return p.acl
 	}
-	return s.Pool
+	return fallback
+}
+
+func (p policy) poolFor(host string, fallback *pool.Pool) *pool.Pool {
+	if p.router != nil {
+		return p.router.Pool(host)
+	}
+	return fallback
 }
 
 // ErrServerClosed is returned by Serve after Shutdown.
 var ErrServerClosed = errors.New("proxy: server closed")
 
 var (
-	errDenied = errors.New("destination denied by ACL")
-	errAuth   = errors.New("authentication failed")
+	errDenied   = errors.New("destination denied by ACL")
+	errAuth     = errors.New("authentication failed")
+	errShutdown = errors.New("server is shutting down")
 )
 
 func (s *Server) Serve(ln net.Listener) error {
@@ -172,11 +201,24 @@ func (s *Server) trackConn(c net.Conn) bool {
 	return true
 }
 
-// track registers c so Shutdown can force-close it; false once shutting down.
-func (s *Server) track(c net.Conn) bool {
+// forceContext is cancelled when a drain deadline passes, so dials in
+// progress stop instead of outliving Shutdown.
+func (s *Server) forceContext() context.Context {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closing {
+	if s.force == nil {
+		s.force, s.cancel = context.WithCancel(context.Background())
+	}
+	return s.force
+}
+
+// trackUpstream registers an upstream connection so a forced shutdown can
+// close it. Unlike trackConn it still succeeds while draining: a request
+// that was already past accept must be allowed to finish.
+func (s *Server) trackUpstream(c net.Conn) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.forced {
 		return false
 	}
 	if s.conns == nil {
@@ -208,7 +250,10 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	case <-done:
 		return nil
 	case <-ctx.Done():
+		s.forceContext() // make sure it exists, then cancel it
 		s.mu.Lock()
+		s.forced = true
+		s.cancel()
 		for c := range s.conns {
 			c.Close()
 		}
@@ -220,7 +265,11 @@ func (s *Server) Shutdown(ctx context.Context) error {
 
 func (s *Server) handle(c net.Conn) {
 	defer c.Close()
-	br := bufio.NewReader(c)
+	// Cap what an unauthenticated client can make us buffer: http.ReadRequest
+	// has no header limit of its own. Lifted once the handshake is done, so
+	// tunnel bytes already buffered in br are not affected.
+	lim := &limitedReader{r: c, n: maxHandshake}
+	br := bufio.NewReader(lim)
 	c.SetReadDeadline(time.Now().Add(15 * time.Second))
 	b, err := br.Peek(1)
 	if err != nil {
@@ -250,27 +299,32 @@ func (s *Server) handle(c net.Conn) {
 		return
 	}
 	c.SetReadDeadline(time.Time{})
+	lim.n = -1
+	pol := s.loadPolicy()
 	h, p, err := acl.SplitHostPort(target)
 	if err != nil {
 		result = "bad_request"
 		reply(false, err)
 		return
 	}
-	if ok, rule := s.acl().Allowed(h, p); !ok {
+	if ok, rule := pol.rules(s.ACL).Allowed(h, p); !ok {
 		result = "denied"
 		s.Log.Printf("%s -> %s denied by %q", c.RemoteAddr(), target, rule)
 		reply(false, errDenied)
 		return
 	}
-	m, rc, err := s.dial(s.poolFor(h), clientKey(c), target)
+	m, rc, err := s.dial(pol.poolFor(h, s.Pool), clientKey(c), target)
+	if err == nil && !s.trackUpstream(rc) { // checked before replying OK, so the client is never told yes and then dropped
+		rc.Close()
+		err = errShutdown
+	}
 	reply(err == nil, err)
 	if err != nil {
 		result = "dial_failed"
+		if errors.Is(err, errShutdown) {
+			result = "shutdown"
+		}
 		s.Log.Printf("%s -> %s failed: %v", c.RemoteAddr(), target, err)
-		return
-	}
-	if !s.track(rc) {
-		rc.Close()
 		return
 	}
 	defer s.untrack(rc)
@@ -278,6 +332,29 @@ func (s *Server) handle(c net.Conn) {
 	s.Log.Printf("%s -> %s via %s", c.RemoteAddr(), target, m.Up.Raw)
 	up, down := relay(c, br, rc, s.IdleTimeout)
 	s.Metrics.Bytes(up, down)
+}
+
+const maxHandshake = 64 << 10
+
+// limitedReader fails reads once n bytes have been consumed; n < 0 disables the cap.
+type limitedReader struct {
+	r io.Reader
+	n int
+}
+
+func (l *limitedReader) Read(p []byte) (int, error) {
+	if l.n < 0 {
+		return l.r.Read(p)
+	}
+	if l.n == 0 {
+		return 0, errors.New("handshake larger than 64 KiB")
+	}
+	if len(p) > l.n {
+		p = p[:l.n]
+	}
+	n, err := l.r.Read(p)
+	l.n -= n
+	return n, err
 }
 
 func clientKey(c net.Conn) string {
@@ -294,7 +371,7 @@ func (s *Server) dial(pl *pool.Pool, key, target string) (*pool.Member, net.Conn
 	if budget <= 0 {
 		budget = 30 * time.Second
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), budget)
+	ctx, cancel := context.WithTimeout(s.forceContext(), budget)
 	defer cancel() // the budget covers every upstream tried for this request
 	for _, m := range pl.Order(key) {
 		if ctx.Err() != nil {
@@ -321,14 +398,24 @@ func (s *Server) dial(pl *pool.Pool, key, target string) (*pool.Member, net.Conn
 }
 
 // relay copies both directions until each side finishes. With idle > 0 a
-// tunnel that moves no data for that long is closed, which also frees the two
-// goroutines when a peer goes silent without a FIN.
+// tunnel is closed after that long with no data in EITHER direction (a long
+// one-way download keeps it alive), which also frees the two goroutines when
+// a peer goes silent without a FIN. A copy error (reset, write timeout) closes
+// both sides so the other goroutine cannot linger on a dead pair.
 func relay(c net.Conn, br *bufio.Reader, rc net.Conn, idle time.Duration) (up, down int64) {
+	var last atomic.Int64
+	last.Store(time.Now().UnixNano())
 	var wg sync.WaitGroup
 	wg.Add(2)
 	half := func(dst, srcConn net.Conn, src io.Reader, n *int64) {
 		defer wg.Done()
-		*n, _ = copyIdle(dst, srcConn, src, idle)
+		var err error
+		*n, err = copyIdle(dst, srcConn, src, idle, &last)
+		if err != nil {
+			c.Close()
+			rc.Close()
+			return
+		}
 		if t, ok := dst.(*net.TCPConn); ok {
 			t.CloseWrite()
 		} else {
@@ -343,7 +430,7 @@ func relay(c net.Conn, br *bufio.Reader, rc net.Conn, idle time.Duration) (up, d
 
 var bufPool = sync.Pool{New: func() any { b := make([]byte, 32<<10); return &b }}
 
-func copyIdle(dst, srcConn net.Conn, src io.Reader, idle time.Duration) (n int64, err error) {
+func copyIdle(dst, srcConn net.Conn, src io.Reader, idle time.Duration, last *atomic.Int64) (n int64, err error) {
 	if idle <= 0 {
 		return io.Copy(dst, src)
 	}
@@ -354,6 +441,7 @@ func copyIdle(dst, srcConn net.Conn, src io.Reader, idle time.Duration) (n int64
 		srcConn.SetReadDeadline(time.Now().Add(idle))
 		nr, rerr := src.Read(buf)
 		if nr > 0 {
+			last.Store(time.Now().UnixNano())
 			dst.SetWriteDeadline(time.Now().Add(idle))
 			nw, werr := dst.Write(buf[:nr])
 			n += int64(nw)
@@ -363,7 +451,11 @@ func copyIdle(dst, srcConn net.Conn, src io.Reader, idle time.Duration) (n int64
 		}
 		if rerr != nil {
 			if rerr == io.EOF {
-				rerr = nil
+				return n, nil
+			}
+			var ne net.Error
+			if errors.As(rerr, &ne) && ne.Timeout() && time.Since(time.Unix(0, last.Load())) < idle {
+				continue // this direction was quiet, the other one is not
 			}
 			return n, rerr
 		}

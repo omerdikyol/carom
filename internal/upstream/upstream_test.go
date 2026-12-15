@@ -7,6 +7,8 @@ func TestValidHost(t *testing.T) {
 		"example.com": true, "a-b_c.example.org": true, "1.2.3.4": true, "::1": true, "2001:db8::1": true,
 		"xn--bcher-kva.example": true,
 		"":                      false, "a b": false, "a\r\nb": false, "000]0000000": false, "[::1]": false,
+		"2130706433": false, "0x7f000001": false, "0177.0.0.1": false, "127.1": false, "2852039166": false,
+		"host.0x1f": false, "a.123": false, "123abc.example": true, "0xyz.example": true,
 		"a/b": false, "u@h": false, "h?x": false, "h#x": false, "h:80": false, "a%41": false,
 	} {
 		if got := ValidHost(h); got != want {

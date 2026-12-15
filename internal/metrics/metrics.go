@@ -111,6 +111,9 @@ func (m *Metrics) Bytes(up, down int64) {
 	m.bytes[1].Add(uint64(down))
 }
 
+// EscapeLabel escapes a label value for the exposition format.
+func EscapeLabel(s string) string { return esc(s) }
+
 func esc(s string) string {
 	return strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`).Replace(s)
 }
@@ -126,6 +129,9 @@ func sorted[V any](m map[string]V) []string {
 
 // WriteTo renders the exposition text.
 func (m *Metrics) WriteTo(w io.Writer) (int64, error) {
+	if m == nil {
+		return 0, nil
+	}
 	var b strings.Builder
 	m.mu.Lock()
 	b.WriteString("# HELP hopper_connections_active Client connections currently open.\n# TYPE hopper_connections_active gauge\n")
