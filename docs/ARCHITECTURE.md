@@ -56,8 +56,8 @@ One goroutine per client connection plus two copy goroutines per tunnel. Shared 
 ## Known limits
 
 - No SOCKS5 BIND. UDP ASSOCIATE leaves the host directly instead of through upstream pools, and drops fragments (`FRAG != 0`). Plain-HTTP forwarding handles `http://` request lines one request per upstream connection (no keep-alive reuse, no HTTP/2, no `Upgrade`/WebSocket outside CONNECT).
-- CIDR/`private` ACL rules match literal IPs only; hostnames are not resolved by the ACL.
-- Health is TCP-level probing plus real traffic; there is no application-level probe through the upstream.
+- CIDR/`private` ACL rules match literal IPs unless `acl_resolve` is on. Even then, proxy upstreams resolve the name themselves, so the check is advisory for them; only `direct` upstreams are pinned to the checked address.
+- Probes check TCP reachability by default; with `probe_target` they run a full handshake through the upstream, but still only to that one target.
 - The `latency` strategy never re-explores a member once it has a bad average, apart from breaker recovery.
 - TLS is optional and off by default; the admin API authenticates with one shared bearer token, no per-user accounts.
 - Limits (`limits`, `-max-conns`, …) and `listen` apply at startup, not on reload.

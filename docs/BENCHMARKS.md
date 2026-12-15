@@ -3,12 +3,13 @@
 - **Machine:** `arm64` (`Mac16,1`)
 - **Go version:** `go version go1.25.3 darwin/arm64`
 - **Date:** `2026-12-15 21:33:47 +03` (`2026-12-15T18:33:47Z`)
-- **Command:** `go run ./tools/loadtest -hopper /private/tmp/claude-501/bench/hopper -duration 10s -clients 64 -out /private/tmp/claude-501/bench/report.md`
+- **Command:** `go run ./tools/loadtest -hopper bin/hopper -duration 10s -clients 64   # or: make loadtest`
 
 ## Load & Chaos Test Report
 
-- **Binary:** `/private/tmp/claude-501/bench/hopper`
+- **Binary:** `bin/hopper`
 - **Clients:** `64`
+- **Network:** everything runs on one machine over loopback (target, fake upstreams, load generator and hopper share the CPU), so these are upper bounds on proxy overhead, not network performance.
 - **Duration:** `10s`
 
 ### (a) Throughput
