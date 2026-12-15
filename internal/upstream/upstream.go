@@ -75,10 +75,15 @@ func (u *Upstream) Dial(ctx context.Context, target string) (net.Conn, error) {
 		dl = d
 	}
 	c.SetDeadline(dl)
+	stop := context.AfterFunc(ctx, func() { c.SetDeadline(time.Now()) }) // cancel = abort the handshake now
 	if u.Scheme == "socks5" {
 		err = socks5Connect(c, u.User, target)
 	} else {
 		err = httpConnect(c, u.User, target)
+	}
+	if !stop() { // the cancel callback already ran or is running: the conn's deadline is poisoned
+		c.Close()
+		return nil, context.Cause(ctx)
 	}
 	if err != nil {
 		c.Close()

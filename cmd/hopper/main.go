@@ -90,8 +90,7 @@ func main() {
 			r.Close()
 			return err
 		}
-		srv.SetACL(a)
-		srv.SetRouter(r)
+		srv.SetPolicy(r, a)
 		if old := router.Swap(r); old != nil {
 			old.Close() // stop the old pools' probes; their connections finish on their own
 		}

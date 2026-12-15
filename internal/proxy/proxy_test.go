@@ -441,3 +441,140 @@ func TestDialBudgetBoundsTheWholeRequest(t *testing.T) {
 		t.Fatalf("took %v: budget must cap the whole walk, not each upstream", d)
 	}
 }
+
+func TestOversizedHandshakeIsCut(t *testing.T) {
+	m := metrics.New()
+	h := startServer(t, &Server{Pool: directPool(t), Metrics: m})
+	c, err := net.Dial("tcp", h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+	io.WriteString(c, "CONNECT a:80 HTTP/1.1\r\nX-Pad: ")
+	chunk := []byte(strings.Repeat("a", 8<<10))
+	for sent := 0; sent < 1<<20; sent += len(chunk) { // 1 MiB of header with no end
+		if _, err := c.Write(chunk); err != nil {
+			break // server hung up: that is the point
+		}
+	}
+	if _, err := io.Copy(io.Discard, c); err != nil {
+		if ne, ok := err.(net.Error); ok && ne.Timeout() {
+			t.Fatal("server kept the connection open instead of cutting it")
+		}
+	}
+}
+
+func TestBytesSentRightAfterConnectSurviveTheHandshakeCap(t *testing.T) {
+	echo := echoServer(t)
+	h := startServer(t, &Server{Pool: directPool(t)})
+	c, err := net.Dial("tcp", h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+	io.WriteString(c, "CONNECT "+echo+" HTTP/1.1\r\n\r\nping") // tunnel data in the same segment
+	buf := make([]byte, len("HTTP/1.1 200 Connection Established\r\n\r\n")+4)
+	if _, err := io.ReadFull(c, buf); err != nil || !strings.HasSuffix(string(buf), "ping") {
+		t.Fatalf("early tunnel bytes lost: %q %v", buf, err)
+	}
+}
+
+func TestOneWayStreamSurvivesIdleTimeout(t *testing.T) {
+	// an origin that streams 8 chunks 100ms apart and hangs up if the client half-closes
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				go func() { io.Copy(io.Discard, c); c.Close() }() // EOF from the client ends the stream
+				for i := 0; i < 8; i++ {
+					if _, err := c.Write([]byte{'x'}); err != nil {
+						return
+					}
+					time.Sleep(100 * time.Millisecond)
+				}
+			}()
+		}
+	}()
+	h := startServer(t, &Server{Pool: directPool(t), IdleTimeout: 300 * time.Millisecond})
+	c, err := mustUp(t, "socks5://"+h).Dial(context.Background(), ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+	got, _ := io.ReadAll(c) // the client sends nothing for the whole 800ms, well past the idle period
+	if len(got) != 8 {
+		t.Fatalf("one-way download cut short: got %d of 8 bytes", len(got))
+	}
+}
+
+func TestShutdownCancelsDialsInProgress(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0") // accepts, never answers the SOCKS5 handshake
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			t.Cleanup(func() { c.Close() })
+		}
+	}()
+	pl := pool.New([]*upstream.Upstream{mustUp(t, "socks5://"+ln.Addr().String())}, &pool.RoundRobin{}, pool.Options{})
+	s := &Server{Pool: pl, DialBudget: time.Minute}
+	h := startServer(t, s)
+	go func() {
+		c, err := mustUp(t, "socks5://"+h).Dial(context.Background(), "127.0.0.1:9")
+		if err == nil {
+			c.Close()
+		}
+	}()
+	time.Sleep(200 * time.Millisecond) // the request is now stuck in its upstream handshake
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if err := s.Shutdown(ctx); err != context.DeadlineExceeded {
+		t.Fatalf("want DeadlineExceeded, got %v", err)
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Fatalf("Shutdown took %v: a dial in progress must be cancelled, not waited out", d)
+	}
+}
+
+func TestPolicySwapAppliesACLAndRouterTogether(t *testing.T) {
+	echo := echoServer(t)
+	s := &Server{}
+	h := startServer(t, s)
+	deny, _ := acl.Parse(strings.NewReader("deny *\n"))
+	s.SetPolicy(fixedRouter{"*": directPool(t)}, deny)
+	if c, err := mustUp(t, "socks5://"+h).Dial(context.Background(), echo); err == nil {
+		c.Close()
+		t.Fatal("deny-all ACL must apply")
+	}
+	s.SetPolicy(fixedRouter{"*": directPool(t)}, nil)
+	c, err := mustUp(t, "socks5://"+h).Dial(context.Background(), echo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roundTrip(t, c)
+	c.Close()
+	s.SetACL(deny) // SetACL keeps the router
+	if c, err := mustUp(t, "socks5://"+h).Dial(context.Background(), echo); err == nil {
+		c.Close()
+		t.Fatal("SetACL must replace only the ACL")
+	}
+}
