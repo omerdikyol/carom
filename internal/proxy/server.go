@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/omerdikyol/hopper/internal/acl"
+	"github.com/omerdikyol/hopper/internal/metrics"
 	"github.com/omerdikyol/hopper/internal/pool"
 	"github.com/omerdikyol/hopper/internal/upstream"
 	"io"
@@ -22,10 +23,11 @@ import (
 
 // Server accepts SOCKS5 and HTTP CONNECT on one port (first byte 0x05 = SOCKS5).
 type Server struct {
-	Pool *pool.Pool // used when no Router is set
-	Log  *log.Logger
-	Auth *Credentials // nil = open listener (keep it on loopback)
-	ACL  *acl.ACL     // nil = every destination allowed
+	Pool    *pool.Pool // used when no Router is set
+	Log     *log.Logger
+	Auth    *Credentials     // nil = open listener (keep it on loopback)
+	Metrics *metrics.Metrics // nil = no instrumentation
+	ACL     *acl.ACL         // nil = every destination allowed
 
 	router atomic.Pointer[routerBox]
 	rules  atomic.Pointer[acl.ACL]
@@ -72,7 +74,10 @@ func (s *Server) poolFor(host string) *pool.Pool {
 // ErrServerClosed is returned by Serve after Shutdown.
 var ErrServerClosed = errors.New("proxy: server closed")
 
-var errDenied = errors.New("destination denied by ACL")
+var (
+	errDenied = errors.New("destination denied by ACL")
+	errAuth   = errors.New("authentication failed")
+)
 
 func (s *Server) Serve(ln net.Listener) error {
 	s.mu.Lock()
@@ -161,30 +166,46 @@ func (s *Server) handle(c net.Conn) {
 	if err != nil {
 		return
 	}
+	proto := "http"
+	if b[0] == 5 {
+		proto = "socks5"
+	}
+	s.Metrics.Accepted(proto)
+	result := "ok"
+	defer func() { s.Metrics.Done(result) }()
+
 	var target string
 	var reply func(ok bool, err error)
-	if b[0] == 5 {
+	if proto == "socks5" {
 		target, reply, err = socks5Accept(br, c, s.Auth)
 	} else {
 		target, reply, err = connectAccept(br, c, s.Auth)
 	}
 	if err != nil {
+		result = "bad_request"
+		if errors.Is(err, errAuth) {
+			result = "auth_failed"
+		}
 		s.Log.Printf("handshake from %s: %v", c.RemoteAddr(), err)
 		return
 	}
 	c.SetReadDeadline(time.Time{})
-	if h, p, err := acl.SplitHostPort(target); err != nil {
+	h, p, err := acl.SplitHostPort(target)
+	if err != nil {
+		result = "bad_request"
 		reply(false, err)
 		return
-	} else if ok, rule := s.acl().Allowed(h, p); !ok {
+	}
+	if ok, rule := s.acl().Allowed(h, p); !ok {
+		result = "denied"
 		s.Log.Printf("%s -> %s denied by %q", c.RemoteAddr(), target, rule)
 		reply(false, errDenied)
 		return
 	}
-	h, _, _ := net.SplitHostPort(target)
 	m, rc, err := s.dial(s.poolFor(h), clientKey(c), target)
 	reply(err == nil, err)
 	if err != nil {
+		result = "dial_failed"
 		s.Log.Printf("%s -> %s failed: %v", c.RemoteAddr(), target, err)
 		return
 	}
@@ -195,7 +216,8 @@ func (s *Server) handle(c net.Conn) {
 	defer s.untrack(rc)
 	defer m.Acquire()()
 	s.Log.Printf("%s -> %s via %s", c.RemoteAddr(), target, m.Up.Raw)
-	relay(c, br, rc)
+	up, down := relay(c, br, rc)
+	s.Metrics.Bytes(up, down)
 }
 
 func clientKey(c net.Conn) string {
@@ -213,11 +235,14 @@ func (s *Server) dial(pl *pool.Pool, key, target string) (*pool.Member, net.Conn
 		start := time.Now()
 		rc, err := m.Up.Dial(ctx, target)
 		cancel()
+		var te upstream.TargetError
+		if !errors.As(err, &te) {
+			s.Metrics.Dial(m.Up.Raw, time.Since(start), err)
+		}
 		if err == nil {
 			pl.Success(m, time.Since(start))
 			return m, rc, nil
 		}
-		var te upstream.TargetError
 		if errors.As(err, &te) {
 			return nil, nil, err // destination problem: keep the hop healthy, don't retry others
 		}
@@ -227,21 +252,22 @@ func (s *Server) dial(pl *pool.Pool, key, target string) (*pool.Member, net.Conn
 	return nil, nil, errors.New(strings.Join(errs, "; "))
 }
 
-func relay(c net.Conn, br *bufio.Reader, rc net.Conn) {
+func relay(c net.Conn, br *bufio.Reader, rc net.Conn) (up, down int64) {
 	var wg sync.WaitGroup
 	wg.Add(2)
-	half := func(dst net.Conn, src io.Reader) {
+	half := func(dst net.Conn, src io.Reader, n *int64) {
 		defer wg.Done()
-		io.Copy(dst, src)
+		*n, _ = io.Copy(dst, src)
 		if t, ok := dst.(*net.TCPConn); ok {
 			t.CloseWrite()
 		} else {
 			dst.Close()
 		}
 	}
-	go half(rc, br) // br may hold bytes the client sent right after the handshake
-	go half(c, rc)
+	go half(rc, br, &up) // br may hold bytes the client sent right after the handshake
+	go half(c, rc, &down)
 	wg.Wait()
+	return up, down
 }
 
 func socks5Accept(br *bufio.Reader, c net.Conn, auth *Credentials) (string, func(bool, error), error) {
@@ -351,7 +377,7 @@ func socks5Login(br *bufio.Reader, c net.Conn, auth *Credentials) error {
 	}
 	if !auth.Check(user, pass) {
 		c.Write([]byte{1, 1})
-		return errors.New("socks5: bad credentials")
+		return fmt.Errorf("socks5: %w", errAuth)
 	}
 	_, err = c.Write([]byte{1, 0})
 	return err
@@ -368,7 +394,7 @@ func connectAccept(br *bufio.Reader, c net.Conn, auth *Credentials) (string, fun
 	}
 	if auth != nil && !auth.checkBasic(req.Header.Get("Proxy-Authorization")) {
 		io.WriteString(c, "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"hopper\"\r\nContent-Length: 0\r\n\r\n")
-		return "", nil, errors.New("http: proxy authentication failed")
+		return "", nil, fmt.Errorf("http: %w", errAuth)
 	}
 	h, ps, err := net.SplitHostPort(req.RequestURI) // authority-form only: host:port
 	port, perr := strconv.ParseUint(ps, 10, 16)

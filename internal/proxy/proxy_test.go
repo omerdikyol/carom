@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"github.com/omerdikyol/hopper/internal/acl"
+	"github.com/omerdikyol/hopper/internal/metrics"
 	"github.com/omerdikyol/hopper/internal/pool"
 	"github.com/omerdikyol/hopper/internal/upstream"
 	"io"
@@ -284,5 +285,44 @@ func TestShutdownDrainsThenForces(t *testing.T) {
 	c3.SetReadDeadline(time.Now().Add(2 * time.Second))
 	if _, err := c3.Read(make([]byte, 1)); err == nil {
 		t.Fatal("tunnel should have been closed by the forced shutdown")
+	}
+}
+
+func TestMetricsRecordOutcomes(t *testing.T) {
+	echo := echoServer(t)
+	m := metrics.New()
+	a, _ := acl.Parse(strings.NewReader("deny 203.0.113.0/24\n"))
+	h := startServer(t, &Server{Pool: directPool(t), Auth: NewCredentials("u", "p"), ACL: a, Metrics: m})
+	dial := func(up, target string) { // result is ignored; the metrics are what we check
+		if c, err := mustUp(t, up).Dial(context.Background(), target); err == nil {
+			roundTrip(t, c)
+			c.Close()
+		}
+	}
+	dial("socks5://u:p@"+h, echo)           // ok, with bytes
+	dial("socks5://u:wrong@"+h, echo)       // auth_failed
+	dial("http://u:p@"+h, "203.0.113.9:80") // denied
+	dial("socks5://u:p@"+h, "127.0.0.1:1")  // dial_failed (closed port)
+	var b strings.Builder
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		b.Reset()
+		m.WriteTo(&b) // wait until every handler has run its deferred Done()
+		if strings.Contains(b.String(), "hopper_connections_active 0\n") && strings.Contains(b.String(), `result="dial_failed"`) {
+			break
+		}
+	}
+	out := b.String()
+	for _, want := range []string{
+		`hopper_connections_finished_total{result="ok"} 1`,
+		`hopper_connections_finished_total{result="auth_failed"} 1`,
+		`hopper_connections_finished_total{result="denied"} 1`,
+		`hopper_connections_finished_total{result="dial_failed"} 1`,
+		"hopper_connections_active 0\n",
+		`hopper_bytes_total{direction="to_upstream"} 4`,
+		`hopper_bytes_total{direction="to_client"} 4`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
 	}
 }
