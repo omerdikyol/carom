@@ -1,0 +1,16 @@
+.git
+.gitignore
+.github
+.goreleaser.yaml
+Dockerfile
+.dockerignore
+Makefile
+README.md
+bin/
+dist/
+docs/
+examples/
+packaging/
+hopper
+*.out
+coverage*
