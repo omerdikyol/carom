@@ -128,13 +128,14 @@ func ParsePattern(dest string) (Pattern, error) {
 		pt.nets = privateNets
 	default:
 		if p, err := netip.ParsePrefix(dest); err == nil {
-			pt.nets = []netip.Prefix{p.Masked()}
+			pt.nets = []netip.Prefix{normalizePrefix(p)}
 		} else if ip, err := netip.ParseAddr(dest); err == nil {
+			ip = ip.Unmap() // targets are unmapped before matching, so rules must be too
 			pt.nets = []netip.Prefix{netip.PrefixFrom(ip, ip.BitLen())}
 		} else if dest == "" || strings.ContainsAny(dest, " /\\") {
 			return pt, fmt.Errorf("bad destination %q", dest)
 		} else {
-			pt.glob = strings.ToLower(dest)
+			pt.glob = strings.TrimSuffix(strings.ToLower(dest), ".") // targets lose their trailing dot too
 		}
 	}
 	return pt, nil
@@ -247,4 +248,13 @@ func SplitHostPort(target string) (string, int, error) {
 	}
 	n, err := strconv.Atoi(p)
 	return h, n, err
+}
+
+// normalizePrefix makes an IPv4-mapped IPv6 prefix (::ffff:a.b.c.d/N, N >= 96)
+// an ordinary IPv4 prefix, matching how targets are unmapped.
+func normalizePrefix(p netip.Prefix) netip.Prefix {
+	if a := p.Addr(); a.Is4In6() && p.Bits() >= 96 {
+		return netip.PrefixFrom(a.Unmap(), p.Bits()-96).Masked()
+	}
+	return p.Masked()
 }
