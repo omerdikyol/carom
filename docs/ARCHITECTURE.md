@@ -29,7 +29,7 @@
 
 **Strategies rank, the pool decides health.** `Strategy.Rank` only orders the members the breaker lets through; failover candidates come from that same ranking, and held-back members are appended last so a fully-down pool still gets tried instead of failing instantly.
 
-**Circuit breaker.** closed → (threshold consecutive failures) → open for `cooldown · 2^trips` (capped) → half-open: exactly one connection is offered as the trial, success closes and resets the backoff, failure reopens with a longer one. A trial that was handed out but never dialled (a faster member answered) expires after 10 s so the member cannot be stuck half-open. Failures of a member that is already open (last-resort attempts) do not escalate the backoff.
+**Circuit breaker.** closed → (threshold consecutive failures) → open for `cooldown · 2^trips` (capped) → half-open: exactly one connection is offered as the trial, success closes and resets the backoff, failure reopens with a longer one. Only the connection that holds the trial (`OrderTrial`) can reopen a half-open breaker; other requests that reach the member as a last resort can still succeed, and a success closes it, but their failures change nothing. A trial that was handed out but never dialled (a faster member answered) expires after 10 s so the member cannot be stuck half-open. Failures of a member that is already open (last-resort attempts) do not escalate the backoff.
 
 **Hot reload swaps a pointer, not state.** `SIGHUP` builds a complete new `Router` (new pools, new probes) and an ACL, validates both, then swaps them atomically. New connections see the new setup; tunnels already running finish on the old pools, whose probes are stopped. A failed reload leaves the old setup untouched. Breaker state and EWMA latencies do not carry over, by design: a config change may have changed what the upstreams are.
 
@@ -54,7 +54,6 @@ One goroutine per client connection plus two copy goroutines per tunnel. Shared 
 - TCP `CONNECT` only: no UDP ASSOCIATE, no BIND, no plain-HTTP forwarding.
 - CIDR/`private` ACL rules match literal IPs only; hostnames are not resolved by the ACL.
 - Health is TCP-level probing plus real traffic; there is no application-level probe through the upstream.
-- While a member is half-open, other requests may still reach it as a last resort, and a failure there reopens it with a longer backoff. The single-trial rule limits who is *offered* the member, not who may fail it.
 - The `latency` strategy never re-explores a member once it has a bad average, apart from breaker recovery.
 - Admin endpoints and the listener have no TLS; the admin API has no authentication.
 - Limits (`limits`, `-max-conns`, …) and `listen` apply at startup, not on reload.

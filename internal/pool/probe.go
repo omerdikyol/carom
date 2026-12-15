@@ -75,7 +75,7 @@ func (p *Pool) probeOnce(ctx context.Context, check func(*Member) error) {
 			defer wg.Done()
 			if err := check(m); err != nil {
 				if ctx.Err() == nil { // a cancelled probe says nothing about the upstream
-					p.Fail(m)
+					p.FailTrial(m)
 				}
 				return
 			}

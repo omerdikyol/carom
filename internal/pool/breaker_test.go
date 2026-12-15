@@ -68,7 +68,11 @@ func TestFailedTrialDoublesBackoffAndCaps(t *testing.T) {
 	a := p.members[0]
 	want := []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 5 * time.Minute, 5 * time.Minute}
 	for i, w := range want {
-		p.Fail(a)
+		if i == 0 {
+			p.Fail(a) // closed -> open
+		} else {
+			p.FailTrial(a) // half-open trial failed -> reopen, longer
+		}
 		if got := a.openUntil.Sub(c.now()); got != w {
 			t.Fatalf("trip %d: open for %v, want %v", i, got, w)
 		}
@@ -169,4 +173,28 @@ func TestSortingStrategiesTolerateMovingCounters(t *testing.T) {
 		}
 	}
 	close(stop)
+}
+
+func TestOnlyTheTrialCanReopenAHalfOpenBreaker(t *testing.T) {
+	p, c := breakerPool(t, Options{Cooldown: time.Minute}, "socks5://a:1")
+	a := p.members[0]
+	p.Fail(a)
+	c.advance(2 * time.Minute)
+	_, trial := p.OrderTrial("")
+	if trial != a || a.state != HalfOpen {
+		t.Fatal("first caller must get the trial")
+	}
+	// a second request reaches the held member as a last resort and fails: no effect
+	ms, trial2 := p.OrderTrial("")
+	if trial2 != nil || ms[0] != a {
+		t.Fatal("second caller must not hold the trial but may still reach the member")
+	}
+	p.Fail(a)
+	if a.state != HalfOpen || a.trips != 1 {
+		t.Fatalf("a non-trial failure must not reopen or escalate: state=%v trips=%d", a.state, a.trips)
+	}
+	p.FailTrial(a)
+	if a.state != Open || a.trips != 2 {
+		t.Fatalf("the trial's failure must reopen with a longer backoff: state=%v trips=%d", a.state, a.trips)
+	}
 }
