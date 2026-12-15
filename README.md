@@ -3,7 +3,7 @@
 Small Go proxy: one port speaks SOCKS5 and HTTP CONNECT, and each connection goes out through a rotating pool of upstreams. Standard library only.
 
 ```
-go build -o hopper . && ./hopper -listen 127.0.0.1:1080 \
+go build -o bin/hopper ./cmd/hopper && bin/hopper -listen 127.0.0.1:1080 \
   -upstream 'socks5://user:pw@10.0.0.1:1080,http://10.0.0.2:3128,direct'
 curl -x socks5h://127.0.0.1:1080 https://example.com
 curl -x http://127.0.0.1:1080 https://example.com

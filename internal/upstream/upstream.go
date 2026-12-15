@@ -1,4 +1,5 @@
-package main
+// Package upstream dials destinations directly or through SOCKS5 / HTTP CONNECT hops.
+package upstream
 
 import (
 	"bytes"
@@ -22,7 +23,7 @@ type Upstream struct {
 	User   *url.Userinfo
 }
 
-func ParseUpstream(s string) (*Upstream, error) {
+func Parse(s string) (*Upstream, error) {
 	if s == "direct" {
 		return &Upstream{Raw: s, Scheme: "direct"}, nil
 	}
@@ -41,16 +42,16 @@ func ParseUpstream(s string) (*Upstream, error) {
 	return &Upstream{Raw: u.Redacted(), Scheme: u.Scheme, Addr: u.Host, User: u.User}, nil
 }
 
-// targetErr marks a failure of the destination, not of the upstream: the hop
+// TargetError marks a failure of the destination, not of the upstream: the hop
 // itself worked, so it must not be sidelined and other hops won't do better.
-type targetErr struct{ error }
+type TargetError struct{ error }
 
 func (u *Upstream) Dial(ctx context.Context, target string) (net.Conn, error) {
 	d := net.Dialer{Timeout: 10 * time.Second}
 	if u.Scheme == "direct" {
 		c, err := d.DialContext(ctx, "tcp", target)
 		if err != nil {
-			return nil, targetErr{err}
+			return nil, TargetError{err}
 		}
 		return c, nil
 	}
@@ -76,9 +77,10 @@ func (u *Upstream) Dial(ctx context.Context, target string) (net.Conn, error) {
 	return c, nil
 }
 
-// validHost rejects empty names and anything that could break out of a
+// ValidHost rejects empty names and anything that could break out of a
 // request line (spaces, control chars, colons in a non-IP name).
-func validHost(h string) bool {
+// ValidHost reports whether h is safe to put in a request line.
+func ValidHost(h string) bool {
 	if h == "" || len(h) > 255 {
 		return false
 	}
@@ -99,7 +101,7 @@ func socks5Connect(c net.Conn, user *url.Userinfo, target string) error {
 		return err
 	}
 	port, err := strconv.ParseUint(portS, 10, 16)
-	if err != nil || port == 0 || !validHost(host) {
+	if err != nil || port == 0 || !ValidHost(host) {
 		return errors.New("bad target")
 	}
 	methods := []byte{0x00}
@@ -160,7 +162,7 @@ func socks5Connect(c net.Conn, user *url.Userinfo, target string) error {
 	if h[1] != 0 {
 		err := fmt.Errorf("socks5: upstream reply code %d", h[1])
 		if h[1] >= 3 && h[1] <= 6 { // net/host unreachable, refused, TTL expired
-			return targetErr{err}
+			return TargetError{err}
 		}
 		return err
 	}
@@ -189,7 +191,7 @@ func discardAddr(r io.Reader, atyp byte) error {
 }
 
 func httpConnect(c net.Conn, user *url.Userinfo, target string) error {
-	if h, p, err := net.SplitHostPort(target); err != nil || !validHost(h) || p == "" {
+	if h, p, err := net.SplitHostPort(target); err != nil || !ValidHost(h) || p == "" {
 		return errors.New("bad target")
 	}
 	req := "CONNECT " + target + " HTTP/1.1\r\nHost: " + target + "\r\n"
@@ -219,7 +221,7 @@ func httpConnect(c net.Conn, user *url.Userinfo, target string) error {
 	if len(f) < 2 || !bytes.HasPrefix(f[0], []byte("HTTP/")) || string(f[1]) != "200" {
 		err := fmt.Errorf("http upstream: %s", line)
 		if len(f) >= 2 && (string(f[1]) == "502" || string(f[1]) == "503" || string(f[1]) == "504") {
-			return targetErr{err}
+			return TargetError{err}
 		}
 		return err
 	}

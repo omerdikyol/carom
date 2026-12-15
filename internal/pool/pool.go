@@ -1,6 +1,8 @@
-package main
+// Package pool chooses which upstream serves the next connection.
+package pool
 
 import (
+	"github.com/omerdikyol/hopper/internal/upstream"
 	"math/rand"
 	"sync"
 	"sync/atomic"
@@ -11,24 +13,24 @@ import (
 // failing ones for a cooldown. Limit: health is passive (learned from real
 // dial failures); there is no active probing. Upgrade path: a probe goroutine.
 type Pool struct {
-	ups      []*Upstream
+	ups      []*upstream.Upstream
 	random   bool
 	cooldown time.Duration
 	next     atomic.Uint64
 	now      func() time.Time
 
 	mu        sync.Mutex
-	downUntil map[*Upstream]time.Time
+	downUntil map[*upstream.Upstream]time.Time
 }
 
-func NewPool(ups []*Upstream, random bool, cooldown time.Duration) *Pool {
+func New(ups []*upstream.Upstream, random bool, cooldown time.Duration) *Pool {
 	return &Pool{ups: ups, random: random, cooldown: cooldown, now: time.Now,
-		downUntil: map[*Upstream]time.Time{}}
+		downUntil: map[*upstream.Upstream]time.Time{}}
 }
 
 // Order returns every upstream once: healthy ones first (in strategy order),
 // then the ones in cooldown, so a fully-down pool still gets tried.
-func (p *Pool) Order() []*Upstream {
+func (p *Pool) Order() []*upstream.Upstream {
 	n := len(p.ups)
 	start := 0
 	if p.random {
@@ -36,7 +38,7 @@ func (p *Pool) Order() []*Upstream {
 	} else {
 		start = int(p.next.Add(1)-1) % n
 	}
-	var healthy, down []*Upstream
+	var healthy, down []*upstream.Upstream
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for i := 0; i < n; i++ {
@@ -50,14 +52,27 @@ func (p *Pool) Order() []*Upstream {
 	return append(healthy, down...)
 }
 
-func (p *Pool) Fail(u *Upstream) {
+func (p *Pool) Fail(u *upstream.Upstream) {
 	p.mu.Lock()
 	p.downUntil[u] = p.now().Add(p.cooldown)
 	p.mu.Unlock()
 }
 
-func (p *Pool) OK(u *Upstream) {
+func (p *Pool) OK(u *upstream.Upstream) {
 	p.mu.Lock()
 	delete(p.downUntil, u)
 	p.mu.Unlock()
+}
+
+// Down reports how many upstreams are currently in cooldown.
+func (p *Pool) Down() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	n := 0
+	for _, t := range p.downUntil {
+		if p.now().Before(t) {
+			n++
+		}
+	}
+	return n
 }

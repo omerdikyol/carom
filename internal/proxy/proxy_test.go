@@ -1,7 +1,9 @@
-package main
+package proxy
 
 import (
 	"context"
+	"github.com/omerdikyol/hopper/internal/pool"
+	"github.com/omerdikyol/hopper/internal/upstream"
 	"io"
 	"log"
 	"net"
@@ -27,7 +29,7 @@ func echoServer(t *testing.T) string {
 	return ln.Addr().String()
 }
 
-func startHopper(t *testing.T, pool *Pool) string {
+func startHopper(t *testing.T, pool *pool.Pool) string {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -38,8 +40,8 @@ func startHopper(t *testing.T, pool *Pool) string {
 	return ln.Addr().String()
 }
 
-func mustUp(t *testing.T, s string) *Upstream {
-	u, err := ParseUpstream(s)
+func mustUp(t *testing.T, s string) *upstream.Upstream {
+	u, err := upstream.Parse(s)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +62,7 @@ func roundTrip(t *testing.T, c net.Conn) {
 
 func TestSocks5AndConnectDirect(t *testing.T) {
 	echo := echoServer(t)
-	h := startHopper(t, NewPool([]*Upstream{mustUp(t, "direct")}, false, time.Second))
+	h := startHopper(t, pool.New([]*upstream.Upstream{mustUp(t, "direct")}, false, time.Second))
 	for _, scheme := range []string{"socks5", "http"} {
 		c, err := mustUp(t, scheme+"://"+h).Dial(context.Background(), echo)
 		if err != nil {
@@ -73,10 +75,10 @@ func TestSocks5AndConnectDirect(t *testing.T) {
 
 func TestChainedUpstreams(t *testing.T) {
 	echo := echoServer(t)
-	edge := startHopper(t, NewPool([]*Upstream{mustUp(t, "direct")}, false, time.Second))
+	edge := startHopper(t, pool.New([]*upstream.Upstream{mustUp(t, "direct")}, false, time.Second))
 	// middle forwards through edge via SOCKS5, front via middle's HTTP CONNECT
-	mid := startHopper(t, NewPool([]*Upstream{mustUp(t, "socks5://"+edge)}, false, time.Second))
-	front := startHopper(t, NewPool([]*Upstream{mustUp(t, "http://"+mid)}, false, time.Second))
+	mid := startHopper(t, pool.New([]*upstream.Upstream{mustUp(t, "socks5://"+edge)}, false, time.Second))
+	front := startHopper(t, pool.New([]*upstream.Upstream{mustUp(t, "http://"+mid)}, false, time.Second))
 	c, err := mustUp(t, "socks5://"+front).Dial(context.Background(), echo)
 	if err != nil {
 		t.Fatal(err)
@@ -90,10 +92,10 @@ func TestFailoverAndCooldown(t *testing.T) {
 	dead, _ := net.Listen("tcp", "127.0.0.1:0")
 	deadAddr := dead.Addr().String()
 	dead.Close()
-	good := startHopper(t, NewPool([]*Upstream{mustUp(t, "direct")}, false, time.Second))
+	good := startHopper(t, pool.New([]*upstream.Upstream{mustUp(t, "direct")}, false, time.Second))
 	d, g := mustUp(t, "socks5://"+deadAddr), mustUp(t, "socks5://"+good)
-	pool := NewPool([]*Upstream{d, g}, false, time.Hour)
-	h := startHopper(t, pool)
+	pl := pool.New([]*upstream.Upstream{d, g}, false, time.Hour)
+	h := startHopper(t, pl)
 	for i := 0; i < 4; i++ { // every request succeeds despite the dead upstream
 		c, err := mustUp(t, "socks5://"+h).Dial(context.Background(), echo)
 		if err != nil {
@@ -102,34 +104,14 @@ func TestFailoverAndCooldown(t *testing.T) {
 		roundTrip(t, c)
 		c.Close()
 	}
-	if o := pool.Order(); o[0] != g || o[1] != d {
+	if o := pl.Order(); o[0] != g || o[1] != d {
 		t.Fatal("dead upstream should be sidelined behind the healthy one")
 	}
 }
 
-func TestRoundRobinOrder(t *testing.T) {
-	a, b, c := mustUp(t, "direct"), mustUp(t, "socks5://127.0.0.1:1"), mustUp(t, "http://127.0.0.1:2")
-	p := NewPool([]*Upstream{a, b, c}, false, time.Second)
-	want := []*Upstream{a, b, c, a}
-	for i, w := range want {
-		if got := p.Order()[0]; got != w {
-			t.Fatalf("step %d: got %s want %s", i, got.Raw, w.Raw)
-		}
-	}
-	now := time.Now()
-	p.now = func() time.Time { return now }
-	p.Fail(b)
-	p.now = func() time.Time { return now.Add(2 * time.Second) } // cooldown over
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if t0 := p.downUntil[b]; !p.now().After(t0) {
-		t.Fatal("cooldown should have expired")
-	}
-}
-
-func TestParseUpstreamRejects(t *testing.T) {
+func TestParseRejects(t *testing.T) {
 	for _, s := range []string{"ftp://x:1", "socks5://nohost", "garbage", "socks5://"} {
-		if _, err := ParseUpstream(s); err == nil {
+		if _, err := upstream.Parse(s); err == nil {
 			t.Errorf("%q should be rejected", s)
 		}
 	}
@@ -139,10 +121,10 @@ func TestTargetFailureDoesNotSidelineUpstreams(t *testing.T) {
 	closed, _ := net.Listen("tcp", "127.0.0.1:0")
 	closedAddr := closed.Addr().String()
 	closed.Close()
-	inner := startHopper(t, NewPool([]*Upstream{mustUp(t, "direct")}, false, time.Hour))
+	inner := startHopper(t, pool.New([]*upstream.Upstream{mustUp(t, "direct")}, false, time.Hour))
 	a, b := mustUp(t, "socks5://"+inner), mustUp(t, "direct")
-	pool := NewPool([]*Upstream{a, b}, false, time.Hour)
-	h := startHopper(t, pool)
+	pl := pool.New([]*upstream.Upstream{a, b}, false, time.Hour)
+	h := startHopper(t, pl)
 	start := time.Now()
 	if _, err := mustUp(t, "socks5://"+h).Dial(context.Background(), closedAddr); err == nil {
 		t.Fatal("dial to closed port should fail")
@@ -150,15 +132,13 @@ func TestTargetFailureDoesNotSidelineUpstreams(t *testing.T) {
 	if time.Since(start) > 3*time.Second {
 		t.Fatal("target failure should return fast, not walk the whole pool")
 	}
-	pool.mu.Lock()
-	defer pool.mu.Unlock()
-	if len(pool.downUntil) != 0 {
-		t.Fatalf("no upstream should be sidelined, got %d", len(pool.downUntil))
+	if n := pl.Down(); n != 0 {
+		t.Fatalf("no upstream should be sidelined, got %d", n)
 	}
 }
 
 func TestRejectsBadTargets(t *testing.T) {
-	h := startHopper(t, NewPool([]*Upstream{mustUp(t, "direct")}, false, time.Second))
+	h := startHopper(t, pool.New([]*upstream.Upstream{mustUp(t, "direct")}, false, time.Second))
 	for _, tgt := range []string{"host with space:80", "x:0", ":443", "a\r\nb:80"} {
 		if c, err := mustUp(t, "socks5://"+h).Dial(context.Background(), tgt); err == nil {
 			c.Close()

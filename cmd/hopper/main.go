@@ -4,6 +4,9 @@ package main
 import (
 	"bufio"
 	"flag"
+	"github.com/omerdikyol/hopper/internal/pool"
+	"github.com/omerdikyol/hopper/internal/proxy"
+	"github.com/omerdikyol/hopper/internal/upstream"
 	"log"
 	"net"
 	"os"
@@ -38,9 +41,9 @@ func main() {
 		}
 		f.Close()
 	}
-	var ups []*Upstream
+	var ups []*upstream.Upstream
 	for _, s := range specs {
-		u, err := ParseUpstream(s)
+		u, err := upstream.Parse(s)
 		if err != nil {
 			log.Fatal(err)
 		}
@@ -54,6 +57,6 @@ func main() {
 		log.Fatal(err)
 	}
 	log.Printf("hopper listening on %s, %d upstream(s)", ln.Addr(), len(ups))
-	s := &Server{Pool: NewPool(ups, *random, *cooldown), Log: log.Default()}
+	s := &proxy.Server{Pool: pool.New(ups, *random, *cooldown), Log: log.Default()}
 	log.Fatal(s.Serve(ln))
 }
