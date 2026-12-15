@@ -211,3 +211,78 @@ func TestACLDeniesWithProperReplies(t *testing.T) {
 	roundTrip(t, c)
 	c.Close()
 }
+
+type fixedRouter map[string]*pool.Pool
+
+func (r fixedRouter) Pool(host string) *pool.Pool {
+	for pat, p := range r {
+		if pat == host {
+			return p
+		}
+	}
+	return r["*"]
+}
+
+func TestRouterByDestinationAndHotSwap(t *testing.T) {
+	echo := echoServer(t)
+	s := &Server{}
+	s.SetRouter(fixedRouter{"*": directPool(t)})
+	h := startServer(t, s)
+	c, err := mustUp(t, "socks5://"+h).Dial(context.Background(), echo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roundTrip(t, c)
+	// swap to a router whose only pool is a dead upstream: new connections must fail
+	dead, _ := net.Listen("tcp", "127.0.0.1:0")
+	deadAddr := dead.Addr().String()
+	dead.Close()
+	s.SetRouter(fixedRouter{"*": pool.New([]*upstream.Upstream{mustUp(t, "socks5://"+deadAddr)}, &pool.RoundRobin{}, pool.Options{})})
+	if c2, err := mustUp(t, "socks5://"+h).Dial(context.Background(), echo); err == nil {
+		c2.Close()
+		t.Fatal("new connections must use the new router")
+	}
+	roundTrip(t, c) // the connection opened before the swap keeps working
+	c.Close()
+}
+
+func TestShutdownDrainsThenForces(t *testing.T) {
+	echo := echoServer(t)
+	s := &Server{Pool: directPool(t)}
+	h := startServer(t, s)
+
+	c, err := mustUp(t, "socks5://"+h).Dial(context.Background(), echo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roundTrip(t, c)
+	// graceful: client hangs up shortly after shutdown starts, so Shutdown returns nil
+	go func() { time.Sleep(100 * time.Millisecond); c.Close() }()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := s.Shutdown(ctx); err != nil {
+		t.Fatalf("drain should succeed, got %v", err)
+	}
+	if c2, err := net.DialTimeout("tcp", h, time.Second); err == nil {
+		c2.Close()
+		t.Fatal("listener must be closed after Shutdown")
+	}
+
+	// forced: an idle tunnel that never closes is cut at the deadline
+	s2 := &Server{Pool: directPool(t)}
+	h2 := startServer(t, s2)
+	c3, err := mustUp(t, "socks5://"+h2).Dial(context.Background(), echo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c3.Close()
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel2()
+	if err := s2.Shutdown(ctx2); err != context.DeadlineExceeded {
+		t.Fatalf("want DeadlineExceeded, got %v", err)
+	}
+	c3.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := c3.Read(make([]byte, 1)); err == nil {
+		t.Fatal("tunnel should have been closed by the forced shutdown")
+	}
+}

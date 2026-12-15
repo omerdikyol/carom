@@ -26,12 +26,17 @@ import (
 
 type portRange struct{ lo, hi int }
 
+// Pattern matches a destination host: "*", "private", a CIDR or IP, or a host glob.
+type Pattern struct {
+	any  bool           // "*": every destination
+	nets []netip.Prefix // CIDR / IP / private
+	glob string         // lower-case host glob
+}
+
 type rule struct {
 	allow bool
-	any   bool           // "*": every destination
-	nets  []netip.Prefix // CIDR / IP / private
-	glob  string         // lower-case host glob
-	ports []portRange    // empty = any port
+	Pattern
+	ports []portRange // empty = any port
 	src   string
 }
 
@@ -89,22 +94,11 @@ func parseRule(f []string) (rule, error) {
 	} else if h, p, ok := cutLastColon(dest); ok { // "*:25" shorthand
 		dest, ports = h, p
 	}
-	switch {
-	case dest == "*":
-		ru.any = true
-	case dest == "private":
-		ru.nets = privateNets
-	default:
-		if p, err := netip.ParsePrefix(dest); err == nil {
-			ru.nets = []netip.Prefix{p.Masked()}
-		} else if ip, err := netip.ParseAddr(dest); err == nil {
-			ru.nets = []netip.Prefix{netip.PrefixFrom(ip, ip.BitLen())}
-		} else if strings.ContainsAny(dest, " /\\") {
-			return ru, fmt.Errorf("bad destination %q", dest)
-		} else {
-			ru.glob = strings.ToLower(dest)
-		}
+	pat, err := ParsePattern(dest)
+	if err != nil {
+		return ru, err
 	}
+	ru.Pattern = pat
 	for _, p := range strings.Split(ports, ",") {
 		if p == "" {
 			continue
@@ -122,6 +116,38 @@ func parseRule(f []string) (rule, error) {
 		ru.ports = append(ru.ports, portRange{l, h})
 	}
 	return ru, nil
+}
+
+// ParsePattern parses a destination pattern (see Pattern).
+func ParsePattern(dest string) (Pattern, error) {
+	var pt Pattern
+	switch {
+	case dest == "*":
+		pt.any = true
+	case dest == "private":
+		pt.nets = privateNets
+	default:
+		if p, err := netip.ParsePrefix(dest); err == nil {
+			pt.nets = []netip.Prefix{p.Masked()}
+		} else if ip, err := netip.ParseAddr(dest); err == nil {
+			pt.nets = []netip.Prefix{netip.PrefixFrom(ip, ip.BitLen())}
+		} else if dest == "" || strings.ContainsAny(dest, " /\\") {
+			return pt, fmt.Errorf("bad destination %q", dest)
+		} else {
+			pt.glob = strings.ToLower(dest)
+		}
+	}
+	return pt, nil
+}
+
+// Match reports whether host (a name or an IP literal) matches the pattern.
+func (pt Pattern) Match(host string) bool {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	ip, err := netip.ParseAddr(host)
+	if err == nil {
+		ip = ip.Unmap()
+	}
+	return pt.match(host, ip, err == nil)
 }
 
 func cutLastColon(s string) (string, string, bool) {
@@ -161,14 +187,18 @@ func (r rule) matches(host string, ip netip.Addr, isIP bool, port int) bool {
 			return false
 		}
 	}
+	return r.match(host, ip, isIP)
+}
+
+func (pt Pattern) match(host string, ip netip.Addr, isIP bool) bool {
 	switch {
-	case r.any:
+	case pt.any:
 		return true
-	case r.nets != nil:
+	case pt.nets != nil:
 		if !isIP {
 			return false
 		}
-		for _, n := range r.nets {
+		for _, n := range pt.nets {
 			if n.Contains(ip) {
 				return true
 			}
@@ -178,7 +208,7 @@ func (r rule) matches(host string, ip netip.Addr, isIP bool, port int) bool {
 		if isIP {
 			return false
 		}
-		return globMatch(r.glob, host)
+		return globMatch(pt.glob, host)
 	}
 }
 
