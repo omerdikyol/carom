@@ -326,3 +326,117 @@ func TestMetricsRecordOutcomes(t *testing.T) {
 		}
 	}
 }
+
+func TestIdleTimeoutClosesSilentTunnelsButNotActiveOnes(t *testing.T) {
+	echo := echoServer(t)
+	h := startServer(t, &Server{Pool: directPool(t), IdleTimeout: 300 * time.Millisecond})
+
+	active, err := mustUp(t, "socks5://"+h).Dial(context.Background(), echo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer active.Close()
+	silent, err := mustUp(t, "socks5://"+h).Dial(context.Background(), echo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silent.Close()
+
+	for i := 0; i < 8; i++ { // 800ms of traffic, well past the idle period
+		roundTrip(t, active)
+		time.Sleep(100 * time.Millisecond)
+	}
+	silent.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := silent.Read(make([]byte, 1)); err == nil {
+		t.Fatal("silent tunnel should have been closed after the idle timeout")
+	} else if ne, ok := err.(net.Error); ok && ne.Timeout() {
+		t.Fatal("silent tunnel was still open after 2s")
+	}
+}
+
+func TestConnectionLimits(t *testing.T) {
+	echo := echoServer(t)
+	dialN := func(h string) (net.Conn, error) {
+		c, err := mustUp(t, "socks5://"+h).Dial(context.Background(), echo)
+		if err == nil {
+			c.SetDeadline(time.Now().Add(2 * time.Second))
+			c.Write([]byte("x"))
+			_, err = io.ReadFull(c, make([]byte, 1)) // a rejected conn is closed before it can echo
+		}
+		return c, err
+	}
+	m := metrics.New()
+	h := startServer(t, &Server{Pool: directPool(t), MaxConns: 2, Metrics: m})
+	c1, err1 := dialN(h)
+	c2, err2 := dialN(h)
+	if err1 != nil || err2 != nil {
+		t.Fatalf("first two must be admitted: %v %v", err1, err2)
+	}
+	if c3, err := dialN(h); err == nil {
+		c3.Close()
+		t.Fatal("third connection must be rejected at MaxConns=2")
+	}
+	c1.Close()
+	var c4 net.Conn
+	var err error
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if c4, err = dialN(h); err == nil {
+			break
+		}
+	}
+	if err != nil {
+		t.Fatalf("a slot must free up after a client leaves: %v", err)
+	}
+	c4.Close()
+	c2.Close()
+	var b strings.Builder
+	m.WriteTo(&b)
+	if !strings.Contains(b.String(), `result="rejected_max_conns"`) {
+		t.Fatalf("rejection not counted:\n%s", b.String())
+	}
+
+	// per-client: every test client is 127.0.0.1, so a limit of 1 admits one at a time
+	h2 := startServer(t, &Server{Pool: directPool(t), MaxPerClient: 1})
+	a, err := dialN(h2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	if b2, err := dialN(h2); err == nil {
+		b2.Close()
+		t.Fatal("second connection from the same IP must be rejected")
+	}
+}
+
+func TestDialBudgetBoundsTheWholeRequest(t *testing.T) {
+	// three upstreams that accept the TCP connection but never answer the handshake
+	var ups []*upstream.Upstream
+	for i := 0; i < 3; i++ {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { ln.Close() })
+		go func() {
+			for {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				t.Cleanup(func() { c.Close() })
+			}
+		}()
+		ups = append(ups, mustUp(t, "socks5://"+ln.Addr().String()))
+	}
+	pl := pool.New(ups, &pool.RoundRobin{}, pool.Options{})
+	h := startServer(t, &Server{Pool: pl, DialBudget: 600 * time.Millisecond})
+	start := time.Now()
+	c, err := mustUp(t, "socks5://"+h).Dial(context.Background(), "127.0.0.1:9")
+	if err == nil {
+		c.Close()
+		t.Fatal("request must fail when no upstream answers")
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Fatalf("took %v: budget must cap the whole walk, not each upstream", d)
+	}
+}

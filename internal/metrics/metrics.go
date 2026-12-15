@@ -74,6 +74,16 @@ func (m *Metrics) Done(result string) {
 	m.mu.Unlock()
 }
 
+// Rejected counts a connection refused before any handshake (over a limit).
+func (m *Metrics) Rejected(reason string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.results[reason]++
+	m.mu.Unlock()
+}
+
 // Dial records one upstream handshake attempt.
 func (m *Metrics) Dial(upstream string, d time.Duration, err error) {
 	if m == nil {
