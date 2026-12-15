@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"sort"
+	"strconv"
 	"time"
 
 	"github.com/omerdikyol/hopper/internal/acl"
@@ -62,6 +64,7 @@ type Group struct {
 	Cooldown      Duration `json:"cooldown"`
 	Threshold     int      `json:"threshold"`
 	ProbeInterval Duration `json:"probe_interval"`
+	ProbeTarget   string   `json:"probe_target"` // host:port reached through each upstream; empty = TCP-connect probe only
 }
 
 // Route sends destinations matching Match (host glob, IP, CIDR or "private") to Group.
@@ -114,6 +117,12 @@ func (c *Config) validate() error {
 		}
 		if _, err := pool.ParseStrategy(g.Strategy); err != nil {
 			return fmt.Errorf("group %q: %w", name, err)
+		}
+		if g.ProbeTarget != "" {
+			h, p, err := net.SplitHostPort(g.ProbeTarget)
+			if port, perr := strconv.Atoi(p); err != nil || perr != nil || port < 1 || port > 65535 || !upstream.ValidHost(h) {
+				return fmt.Errorf("group %q: probe_target must be host:port", name)
+			}
 		}
 		if g.Threshold < 0 {
 			return fmt.Errorf("group %q: negative threshold", name)
@@ -175,7 +184,7 @@ func Build(c *Config) (*Router, error) {
 		}
 		p := pool.New(ups, strat, pool.Options{Threshold: g.Threshold, Cooldown: time.Duration(g.Cooldown)})
 		if g.ProbeInterval > 0 {
-			go p.Probe(ctx, time.Duration(g.ProbeInterval), 3*time.Second)
+			go p.Probe(ctx, time.Duration(g.ProbeInterval), 3*time.Second, g.ProbeTarget)
 		}
 		r.pools[name] = p
 	}

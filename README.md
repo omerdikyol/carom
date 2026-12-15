@@ -63,3 +63,7 @@ make test    # go vet + go test -race ./...
 make bench   # strategy and tunnel-throughput benchmarks
 make fuzz    # every parser fuzz target, FUZZ_TIME=15s each
 ```
+
+### Probing through the upstream
+
+`probe_interval` alone checks that each proxy upstream's port accepts a TCP connection. Add `probe_target` (`-probe-target host:port`) and the probe performs the full SOCKS5 / HTTP CONNECT handshake through the upstream to that target, which also catches an upstream that accepts connections but is broken. A probe target that refuses is treated as the target's fault, not the upstream's.

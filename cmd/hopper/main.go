@@ -33,6 +33,7 @@ func main() {
 	cooldown := flag.Duration("cooldown", 30*time.Second, "first breaker open period; doubles per consecutive failure, up to 10m")
 	threshold := flag.Int("threshold", 1, "consecutive failures that open an upstream's breaker")
 	probe := flag.Duration("probe-interval", 0, "TCP-probe proxy upstreams this often (0 = passive health only)")
+	probeTarget := flag.String("probe-target", "", "host:port to reach through each upstream when probing (full handshake); empty = TCP-connect probe")
 	aclFile := flag.String("acl", "", "ACL rules file (see internal/acl); default allows everything")
 	adminAddr := flag.String("admin", "", "serve /metrics, /pools and /healthz here, e.g. 127.0.0.1:9090 (no auth: keep it private)")
 	idle := flag.Duration("idle-timeout", 0, "close tunnels with no traffic for this long (0 = never)")
@@ -46,7 +47,7 @@ func main() {
 		if *cfgFile != "" {
 			return config.Load(*cfgFile)
 		}
-		return flagConfig(*upFlag, *file, *strategy, *cooldown, *threshold, *probe)
+		return flagConfig(*upFlag, *file, *strategy, *cooldown, *threshold, *probe, *probeTarget)
 	}
 	cfg, err := loadCfg()
 	if err != nil {
@@ -177,7 +178,7 @@ func loadACL(path string) (*acl.ACL, error) {
 
 // flagConfig turns the quick-start flags into a one-group config, so flag
 // mode and config-file mode share the same code path.
-func flagConfig(upFlag, file, strategy string, cooldown time.Duration, threshold int, probe time.Duration) (*config.Config, error) {
+func flagConfig(upFlag, file, strategy string, cooldown time.Duration, threshold int, probe time.Duration, probeTarget string) (*config.Config, error) {
 	var specs []string
 	for _, s := range strings.Split(upFlag, ",") {
 		if s = strings.TrimSpace(s); s != "" {
@@ -201,6 +202,6 @@ func flagConfig(upFlag, file, strategy string, cooldown time.Duration, threshold
 		}
 	}
 	data := config.Group{Upstreams: specs, Strategy: strategy, Cooldown: config.Duration(cooldown),
-		Threshold: threshold, ProbeInterval: config.Duration(probe)}
+		Threshold: threshold, ProbeInterval: config.Duration(probe), ProbeTarget: probeTarget}
 	return config.FromGroup("default", data)
 }
