@@ -85,3 +85,9 @@ func TestProbeTargetValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestTLSNeedsBoth(t *testing.T) {
+	if _, err := Parse([]byte(`{"tls":{"cert":"c.pem"},"groups":{"a":{"upstreams":["direct"]}}}`)); err == nil || !strings.Contains(err.Error(), "both") {
+		t.Fatalf("got %v", err)
+	}
+}

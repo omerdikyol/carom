@@ -55,5 +55,5 @@ One goroutine per client connection plus two copy goroutines per tunnel. Shared 
 - CIDR/`private` ACL rules match literal IPs only; hostnames are not resolved by the ACL.
 - Health is TCP-level probing plus real traffic; there is no application-level probe through the upstream.
 - The `latency` strategy never re-explores a member once it has a bad average, apart from breaker recovery.
-- Admin endpoints and the listener have no TLS; the admin API has no authentication.
+- TLS is optional and off by default; the admin API authenticates with one shared bearer token, no per-user accounts.
 - Limits (`limits`, `-max-conns`, …) and `listen` apply at startup, not on reload.

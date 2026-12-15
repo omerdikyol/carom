@@ -5,6 +5,8 @@
 package admin
 
 import (
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -19,7 +21,10 @@ import (
 // Pools returns the live groups; it is called per request so reloads show up.
 type Pools func() map[string]*pool.Pool
 
-func Handler(m *metrics.Metrics, pools Pools) http.Handler {
+// Handler serves the endpoints. With a non-empty token, everything except
+// /healthz requires "Authorization: Bearer <token>" (compared in constant
+// time); /healthz stays open so load balancers and orchestrators can probe it.
+func Handler(m *metrics.Metrics, pools Pools, token string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/metrics", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
@@ -46,7 +51,21 @@ func Handler(m *metrics.Metrics, pools Pools) http.Handler {
 		}
 		http.Error(w, "every upstream is down", http.StatusServiceUnavailable)
 	})
-	return mux
+	if token == "" {
+		return mux
+	}
+	want := sha256.Sum256([]byte(token))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/healthz" {
+			got := sha256.Sum256([]byte(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")))
+			if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") || subtle.ConstantTimeCompare(got[:], want[:]) != 1 {
+				w.Header().Set("WWW-Authenticate", `Bearer realm="hopper"`)
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+		}
+		mux.ServeHTTP(w, r)
+	})
 }
 
 func writeUpstreamGauges(w http.ResponseWriter, pools map[string]*pool.Pool) {

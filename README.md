@@ -71,3 +71,9 @@ make fuzz    # every parser fuzz target, FUZZ_TIME=15s each
 ### Checking resolved addresses
 
 CIDR and `private` rules only see literal IPs. With `-acl-resolve` (or `"acl_resolve": true`) hopper resolves hostname targets itself and applies the ACL to every address they resolve to, denying if any one is denied. Direct upstreams then connect to the checked address instead of resolving the name a second time, which closes the DNS-rebinding gap. Proxy upstreams resolve the name on their own, so for them the check is advisory.
+
+## TLS
+
+- `-tls-cert`/`-tls-key` (or `"tls": {"cert", "key"}`) serve the proxy listener and the admin listener over TLS, so credentials in `Proxy-Authorization` or SOCKS5 login are not sent in clear. Clients use an HTTPS proxy (`curl -x https://...`) or SOCKS5 inside TLS. `SIGHUP` re-reads the pair, so renewals need no restart.
+- `https://host:port?ca=/path/ca.pem` is an upstream that is reached over TLS (CONNECT inside), verified against the system roots or the given CA.
+- `-admin-token` (or env `HOPPER_ADMIN_TOKEN`) requires `Authorization: Bearer <token>` on `/metrics` and `/pools`; `/healthz` stays open for load balancers.

@@ -36,7 +36,7 @@ func get(t *testing.T, h http.Handler, path string) (int, string) {
 func TestEndpoints(t *testing.T) {
 	p := testPool(t)
 	p.Fail(p.Members()[1]) // b opens
-	h := Handler(metrics.New(), func() map[string]*pool.Pool { return map[string]*pool.Pool{"main": p} })
+	h := Handler(metrics.New(), func() map[string]*pool.Pool { return map[string]*pool.Pool{"main": p} }, "")
 
 	code, body := get(t, h, "/metrics")
 	if code != 200 || !strings.Contains(body, `hopper_upstream_up{group="main",upstream="socks5://a:1"} 1`) ||
@@ -59,5 +59,31 @@ func TestEndpoints(t *testing.T) {
 	p.Fail(p.Members()[0])
 	if code, _ := get(t, h, "/healthz"); code != 503 {
 		t.Fatalf("healthz with every upstream down: %d", code)
+	}
+}
+
+func TestAdminToken(t *testing.T) {
+	p := testPool(t)
+	h := Handler(metrics.New(), func() map[string]*pool.Pool { return map[string]*pool.Pool{"main": p} }, "s3cret")
+	req := func(path, auth string) int {
+		r := httptest.NewRequest("GET", path, nil)
+		if auth != "" {
+			r.Header.Set("Authorization", auth)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		return rec.Code
+	}
+	for _, c := range []struct {
+		path, auth string
+		want       int
+	}{
+		{"/metrics", "", 401}, {"/pools", "Bearer wrong", 401}, {"/metrics", "Basic s3cret", 401},
+		{"/metrics", "Bearer s3cret", 200}, {"/pools", "Bearer s3cret", 200},
+		{"/healthz", "", 200}, // probes stay open
+	} {
+		if got := req(c.path, c.auth); got != c.want {
+			t.Errorf("%s %q: got %d want %d", c.path, c.auth, got, c.want)
+		}
 	}
 }
