@@ -49,6 +49,7 @@ func main() {
 	tlsCert := flag.String("tls-cert", "", "serve the proxy and admin listeners over TLS with this certificate (re-read on SIGHUP)")
 	tlsKey := flag.String("tls-key", "", "private key for -tls-cert")
 	adminToken := flag.String("admin-token", "", "require this bearer token on /metrics and /pools (prefer env HOPPER_ADMIN_TOKEN); /healthz stays open")
+	allowOpen := flag.Bool("allow-open", false, "allow listening on a non-loopback address without -auth (an open proxy: anyone who can reach the port can use it)")
 	authFlag := flag.String("auth", "", "require user:pass from clients (prefer env HOPPER_AUTH: flags show up in ps)")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
@@ -123,6 +124,9 @@ func main() {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		log.Fatal(err)
+	}
+	if srv.Auth == nil && !*allowOpen && !isLoopback(ln.Addr()) {
+		log.Fatalf("refusing to listen on %s without authentication: that is an open proxy. Set -auth user:pass (or HOPPER_AUTH), listen on 127.0.0.1, or pass -allow-open if you really mean it", ln.Addr())
 	}
 	var certs *certStore
 	if cert, key := cmp.Or(*tlsCert, cfg.TLS.Cert), cmp.Or(*tlsKey, cfg.TLS.Key); cert != "" || key != "" {
@@ -264,4 +268,11 @@ func (c *certStore) config() *tls.Config {
 		MinVersion:     tls.VersionTLS12,
 		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return c.cur.Load(), nil },
 	}
+}
+
+// isLoopback reports whether a listener is reachable only from this host.
+// Wildcard addresses (0.0.0.0, ::) are not loopback.
+func isLoopback(a net.Addr) bool {
+	t, ok := a.(*net.TCPAddr)
+	return ok && t.IP.IsLoopback()
 }

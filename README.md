@@ -25,6 +25,8 @@ curl -x http://127.0.0.1:1080 https://example.com
 
 ## Access control
 
+hopper refuses to start on a non-loopback address without `-auth`, because that is an open proxy; `-allow-open` overrides it deliberately. Docker: `docker run -p 1080:1080 -e HOPPER_AUTH=user:pass hopper`.
+
 - `-auth user:pass` (or env `HOPPER_AUTH`) makes clients authenticate: SOCKS5 username/password (RFC 1929) and HTTP `Proxy-Authorization: Basic`. Credentials are compared as SHA-256 digests in constant time.
 - `-acl rules.txt` restricts destinations. First match wins, default allow:
 
