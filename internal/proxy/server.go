@@ -1,10 +1,13 @@
-package main
+// Package proxy serves SOCKS5 and HTTP CONNECT clients and relays them through a pool.
+package proxy
 
 import (
 	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"github.com/omerdikyol/hopper/internal/pool"
+	"github.com/omerdikyol/hopper/internal/upstream"
 	"io"
 	"log"
 	"net"
@@ -17,7 +20,7 @@ import (
 
 // Server accepts SOCKS5 and HTTP CONNECT on one port (first byte 0x05 = SOCKS5).
 type Server struct {
-	Pool *Pool
+	Pool *pool.Pool
 	Log  *log.Logger
 }
 
@@ -63,7 +66,7 @@ func (s *Server) handle(c net.Conn) {
 }
 
 // dial tries each upstream once (healthy first) until one connects.
-func (s *Server) dial(target string) (*Upstream, net.Conn, error) {
+func (s *Server) dial(target string) (*upstream.Upstream, net.Conn, error) {
 	var errs []string
 	for _, u := range s.Pool.Order() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -73,7 +76,7 @@ func (s *Server) dial(target string) (*Upstream, net.Conn, error) {
 			s.Pool.OK(u)
 			return u, rc, nil
 		}
-		var te targetErr
+		var te upstream.TargetError
 		if errors.As(err, &te) {
 			return nil, nil, err // destination problem: keep the hop healthy, don't retry others
 		}
@@ -158,7 +161,7 @@ func socks5Accept(br *bufio.Reader, c net.Conn) (string, func(bool, error), erro
 		return "", nil, err
 	}
 	port := int(p[0])<<8 | int(p[1])
-	if port == 0 || !validHost(host) {
+	if port == 0 || !upstream.ValidHost(host) {
 		c.Write([]byte{5, 1, 0, 1, 0, 0, 0, 0, 0, 0})
 		return "", nil, fmt.Errorf("socks5: bad target %q:%d", host, port)
 	}
@@ -183,7 +186,7 @@ func connectAccept(br *bufio.Reader, c net.Conn) (string, func(bool, error), err
 	}
 	h, ps, err := net.SplitHostPort(req.RequestURI) // authority-form only: host:port
 	port, perr := strconv.ParseUint(ps, 10, 16)
-	if err != nil || perr != nil || port == 0 || !validHost(h) {
+	if err != nil || perr != nil || port == 0 || !upstream.ValidHost(h) {
 		io.WriteString(c, "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
 		return "", nil, fmt.Errorf("http: bad CONNECT target %q", req.RequestURI)
 	}
