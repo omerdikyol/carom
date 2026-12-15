@@ -9,8 +9,8 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
-	"github.com/omerdikyol/hopper/internal/pool"
-	"github.com/omerdikyol/hopper/internal/upstream"
+	"github.com/omerdikyol/carom/internal/pool"
+	"github.com/omerdikyol/carom/internal/upstream"
 	"io"
 	"log"
 	"math/big"
@@ -29,7 +29,7 @@ func selfSigned(t *testing.T) (*tls.Config, string) {
 		t.Fatal(err)
 	}
 	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "hopper-test"},
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "carom-test"},
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
 		KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign, BasicConstraintsValid: true, IsCA: true,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, IPAddresses: []net.IP{net.ParseIP("127.0.0.1")},
@@ -77,8 +77,8 @@ func TestHTTPSUpstreamAndTLSListener(t *testing.T) {
 		t.Fatal("a certificate the client does not trust must be rejected")
 	}
 
-	// chain: plain hopper -> https hopper -> echo
-	front := startHopper(t, pool.New([]*upstream.Upstream{mustUp(t, "https://"+tlsHop+"?ca="+ca)}, &pool.RoundRobin{}, pool.Options{}))
+	// chain: plain carom -> https carom -> echo
+	front := startCarom(t, pool.New([]*upstream.Upstream{mustUp(t, "https://"+tlsHop+"?ca="+ca)}, &pool.RoundRobin{}, pool.Options{}))
 	c, err = mustUp(t, "socks5://"+front).Dial(context.Background(), echo)
 	if err != nil {
 		t.Fatal(err)

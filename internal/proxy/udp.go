@@ -12,8 +12,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/omerdikyol/hopper/internal/acl"
-	"github.com/omerdikyol/hopper/internal/upstream"
+	"github.com/omerdikyol/carom/internal/acl"
+	"github.com/omerdikyol/carom/internal/upstream"
 )
 
 // SOCKS5 UDP ASSOCIATE (RFC 1928 section 7).
@@ -93,8 +93,8 @@ func (s *Server) handleUDP(c net.Conn, br *bufio.Reader, pol policy, reply func(
 type udpAssoc struct {
 	s        *Server
 	rules    *acl.ACL
-	relay    net.PacketConn // client <-> hopper
-	out      net.PacketConn // hopper <-> destinations
+	relay    net.PacketConn // client <-> carom
+	out      net.PacketConn // carom <-> destinations
 	clientIP netip.Addr
 	idle     time.Duration
 

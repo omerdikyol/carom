@@ -1,5 +1,5 @@
 // Command loadtest runs end-to-end load, strategy, chaos, and memory benchmarks
-// against a compiled hopper binary using in-process fake SOCKS5 upstreams and
+// against a compiled carom binary using in-process fake SOCKS5 upstreams and
 // local TCP echo targets.
 package main
 
@@ -40,7 +40,7 @@ const (
 func main() {
 	duration := flag.Duration("duration", defaultDuration, "duration for throughput and per-strategy/chaos phases")
 	clients := flag.Int("clients", defaultClients, "number of concurrent client goroutines")
-	hopperBin := flag.String("hopper", "hopper", "path to the compiled hopper binary")
+	caromBin := flag.String("carom", "carom", "path to the compiled carom binary")
 	outPath := flag.String("out", "", "path to write markdown report (default stdout)")
 	flag.Parse()
 
@@ -51,9 +51,9 @@ func main() {
 		fatalf("-duration must be > 0")
 	}
 
-	binPath, err := resolveBinary(*hopperBin)
+	binPath, err := resolveBinary(*caromBin)
 	if err != nil {
-		fatalf("hopper binary: %v", err)
+		fatalf("carom binary: %v", err)
 	}
 
 	raiseNofile(16384)
@@ -564,25 +564,25 @@ func dialSOCKS5(ctx context.Context, proxyAddr, targetAddr string, timeout time.
 	return c, time.Since(t0), nil
 }
 
-// --- Hopper subprocess & admin scraper ---
+// --- Carom subprocess & admin scraper ---
 
-type hopperConfig struct {
-	Listen       string                 `json:"listen"`
-	Admin        string                 `json:"admin"`
-	DrainTimeout string                 `json:"drain_timeout,omitempty"`
-	DefaultGroup string                 `json:"default_group"`
-	Limits       hopperLimits           `json:"limits"`
-	Groups       map[string]hopperGroup `json:"groups"`
+type caromConfig struct {
+	Listen       string                `json:"listen"`
+	Admin        string                `json:"admin"`
+	DrainTimeout string                `json:"drain_timeout,omitempty"`
+	DefaultGroup string                `json:"default_group"`
+	Limits       caromLimits           `json:"limits"`
+	Groups       map[string]caromGroup `json:"groups"`
 }
 
-type hopperLimits struct {
+type caromLimits struct {
 	IdleTimeout  string `json:"idle_timeout,omitempty"`
 	DialBudget   string `json:"dial_budget,omitempty"`
 	MaxConns     int    `json:"max_conns"`
 	MaxPerClient int    `json:"max_conns_per_client"`
 }
 
-type hopperGroup struct {
+type caromGroup struct {
 	Upstreams     []string `json:"upstreams"`
 	Strategy      string   `json:"strategy"`
 	Cooldown      string   `json:"cooldown,omitempty"`
@@ -590,7 +590,7 @@ type hopperGroup struct {
 	ProbeInterval string   `json:"probe_interval,omitempty"`
 }
 
-type hopperProc struct {
+type caromProc struct {
 	cmd       *exec.Cmd
 	listen    string
 	admin     string
@@ -631,7 +631,7 @@ func freeLoopbackAddr() (string, error) {
 	return addr, nil
 }
 
-func startHopper(binPath string, cfg hopperConfig) (*hopperProc, error) {
+func startCarom(binPath string, cfg caromConfig) (*caromProc, error) {
 	var lastErr error
 	for attempt := 0; attempt < 3; attempt++ {
 		listenAddr, err := freeLoopbackAddr()
@@ -649,7 +649,7 @@ func startHopper(binPath string, cfg hopperConfig) (*hopperProc, error) {
 		if err != nil {
 			return nil, err
 		}
-		f, err := os.CreateTemp("", "hopper-loadtest-*.json")
+		f, err := os.CreateTemp("", "carom-loadtest-*.json")
 		if err != nil {
 			return nil, err
 		}
@@ -670,7 +670,7 @@ func startHopper(binPath string, cfg hopperConfig) (*hopperProc, error) {
 			return nil, err
 		}
 
-		hp := &hopperProc{
+		hp := &caromProc{
 			cmd:       cmd,
 			listen:    listenAddr,
 			admin:     adminAddr,
@@ -688,7 +688,7 @@ func startHopper(binPath string, cfg hopperConfig) (*hopperProc, error) {
 	return nil, lastErr
 }
 
-func (h *hopperProc) waitReady(timeout time.Duration) error {
+func (h *caromProc) waitReady(timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	healthURL := fmt.Sprintf("http://%s/healthz", h.admin)
 	for time.Now().Before(deadline) {
@@ -706,10 +706,10 @@ func (h *hopperProc) waitReady(timeout time.Duration) error {
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	return fmt.Errorf("hopper not ready within %s", timeout)
+	return fmt.Errorf("carom not ready within %s", timeout)
 }
 
-func (h *hopperProc) Stop() {
+func (h *caromProc) Stop() {
 	if h.cmd != nil && h.cmd.Process != nil {
 		_ = h.cmd.Process.Signal(syscall.SIGTERM)
 		done := make(chan error, 1)
@@ -726,7 +726,7 @@ func (h *hopperProc) Stop() {
 	}
 }
 
-func (h *hopperProc) PID() int {
+func (h *caromProc) PID() int {
 	if h.cmd == nil || h.cmd.Process == nil {
 		return 0
 	}
@@ -742,7 +742,7 @@ type poolSnapshot struct {
 	OpenUntil *time.Time `json:"open_until,omitempty"`
 }
 
-func (h *hopperProc) Pools() (map[string][]poolSnapshot, error) {
+func (h *caromProc) Pools() (map[string][]poolSnapshot, error) {
 	resp, err := h.http.Get(fmt.Sprintf("http://%s/pools", h.admin))
 	if err != nil {
 		return nil, err
@@ -758,7 +758,7 @@ func (h *hopperProc) Pools() (map[string][]poolSnapshot, error) {
 	return out, nil
 }
 
-func (h *hopperProc) Metrics() (string, error) {
+func (h *caromProc) Metrics() (string, error) {
 	resp, err := h.http.Get(fmt.Sprintf("http://%s/metrics", h.admin))
 	if err != nil {
 		return "", err
@@ -835,7 +835,7 @@ type throughputResult struct {
 	P50          time.Duration
 	P95          time.Duration
 	P99          time.Duration
-	HopperBytes  uint64
+	CaromBytes   uint64
 }
 
 func runThroughput(binPath string, echo *echoPool, clients int, dur time.Duration) (*throughputResult, error) {
@@ -859,11 +859,11 @@ func runThroughput(binPath string, echo *echoPool, clients int, dur time.Duratio
 		}
 	}()
 
-	hp, err := startHopper(binPath, hopperConfig{
+	hp, err := startCarom(binPath, caromConfig{
 		DrainTimeout: "2s",
 		DefaultGroup: "default",
-		Limits:       hopperLimits{DialBudget: "10s"},
-		Groups: map[string]hopperGroup{
+		Limits:       caromLimits{DialBudget: "10s"},
+		Groups: map[string]caromGroup{
 			"default": {Upstreams: upURLs, Strategy: "roundrobin"},
 		},
 	})
@@ -872,7 +872,7 @@ func runThroughput(binPath string, echo *echoPool, clients int, dur time.Duratio
 	}
 	defer hp.Stop()
 
-	payload := bytes.Repeat([]byte("hopper-bench-0123456789abcdef"), throughputPayload/29+1)[:throughputPayload]
+	payload := bytes.Repeat([]byte("carom-bench-0123456789abcdef"), throughputPayload/29+1)[:throughputPayload]
 
 	var okCount, failCount, sentBytes, recvBytes atomic.Int64
 	latPerWorker := make([][]time.Duration, clients)
@@ -943,7 +943,7 @@ func runThroughput(binPath string, echo *echoPool, clients int, dur time.Duratio
 	elapsed := time.Since(start)
 	if failCount.Load() > 0 {
 		fmt.Fprintf(os.Stderr, "  throughput errors (%d): %v\n", failCount.Load(), errSamples)
-		fmt.Fprintf(os.Stderr, "  hopper stderr tail:\n%s\n", hp.stderrBuf.String())
+		fmt.Fprintf(os.Stderr, "  carom stderr tail:\n%s\n", hp.stderrBuf.String())
 	}
 
 	allLats := make([]time.Duration, 0, okCount.Load())
@@ -952,10 +952,10 @@ func runThroughput(binPath string, echo *echoPool, clients int, dur time.Duratio
 	}
 	sort.Slice(allLats, func(i, j int) bool { return allLats[i] < allLats[j] })
 
-	var hopperRelayed uint64
+	var caromRelayed uint64
 	if mText, err := hp.Metrics(); err == nil {
-		byDir := parsePromCounter(mText, "hopper_bytes_total", "direction")
-		hopperRelayed = byDir["to_upstream"] + byDir["to_client"]
+		byDir := parsePromCounter(mText, "carom_bytes_total", "direction")
+		caromRelayed = byDir["to_upstream"] + byDir["to_client"]
 	}
 
 	ok := okCount.Load()
@@ -975,7 +975,7 @@ func runThroughput(binPath string, echo *echoPool, clients int, dur time.Duratio
 		P50:          percentile(allLats, 0.50),
 		P95:          percentile(allLats, 0.95),
 		P99:          percentile(allLats, 0.99),
-		HopperBytes:  hopperRelayed,
+		CaromBytes:   caromRelayed,
 	}, nil
 }
 
@@ -1006,7 +1006,7 @@ func writeThroughputSection(b *strings.Builder, r *throughputResult, clients int
 	fmt.Fprintf(b, "| Connect latency p50 | %s |\n", r.P50.Round(time.Microsecond))
 	fmt.Fprintf(b, "| Connect latency p95 | %s |\n", r.P95.Round(time.Microsecond))
 	fmt.Fprintf(b, "| Connect latency p99 | %s |\n", r.P99.Round(time.Microsecond))
-	fmt.Fprintf(b, "| Hopper `/metrics` `hopper_bytes_total` | %d bytes |\n\n", r.HopperBytes)
+	fmt.Fprintf(b, "| Carom `/metrics` `carom_bytes_total` | %d bytes |\n\n", r.CaromBytes)
 }
 
 // --- Scenario (b): Strategy comparison ---
@@ -1059,11 +1059,11 @@ func runStrategies(binPath string, echo *echoPool, clients int, dur time.Duratio
 			}
 		}
 
-		hp, err := startHopper(binPath, hopperConfig{
+		hp, err := startCarom(binPath, caromConfig{
 			DrainTimeout: "2s",
 			DefaultGroup: "default",
-			Limits:       hopperLimits{DialBudget: "10s"},
-			Groups: map[string]hopperGroup{
+			Limits:       caromLimits{DialBudget: "10s"},
+			Groups: map[string]caromGroup{
 				"default": {Upstreams: upURLs, Strategy: strat},
 			},
 		})
@@ -1147,7 +1147,7 @@ func runStrategies(binPath string, echo *echoPool, clients int, dur time.Duratio
 		fakeCounts := make([]int64, 4)
 		var total uint64
 		if merr == nil {
-			dialCounts := parsePromCounter(mText, "hopper_upstream_dial_seconds_count", "upstream")
+			dialCounts := parsePromCounter(mText, "carom_upstream_dial_seconds_count", "upstream")
 			for i, u := range ups {
 				counts[i] = dialCounts[u.BaseURL()]
 				total += counts[i]
@@ -1172,7 +1172,7 @@ func runStrategies(binPath string, echo *echoPool, clients int, dur time.Duratio
 
 func writeStrategySection(b *strings.Builder, results []strategyResult, dur time.Duration) {
 	fmt.Fprintf(b, "### (b) Strategy Comparison\n\n")
-	fmt.Fprintf(b, "Config: `4` local SOCKS5 upstreams (`up-0..up-2` fast, `up-3` with `+50ms` handshake delay), `%s` per strategy. For `weighted`, weights are `4, 2, 1, 1`. Counts are read from `/metrics` (`hopper_upstream_dial_seconds_count`).\n\n", dur)
+	fmt.Fprintf(b, "Config: `4` local SOCKS5 upstreams (`up-0..up-2` fast, `up-3` with `+50ms` handshake delay), `%s` per strategy. For `weighted`, weights are `4, 2, 1, 1`. Counts are read from `/metrics` (`carom_upstream_dial_seconds_count`).\n\n", dur)
 	fmt.Fprintf(b, "| Strategy | up-0 | up-1 | up-2 | up-3 (+50ms) | Total Dials | Failed |\n")
 	fmt.Fprintf(b, "|---|---:|---:|---:|---:|---:|---:|\n")
 	for _, r := range results {
@@ -1242,11 +1242,11 @@ func runChaos(binPath string, echo *echoPool, clients int, dur time.Duration) (*
 		probeInterval = "500ms"
 	)
 
-	hp, err := startHopper(binPath, hopperConfig{
+	hp, err := startCarom(binPath, caromConfig{
 		DrainTimeout: "2s",
 		DefaultGroup: "default",
-		Limits:       hopperLimits{DialBudget: "5s"},
-		Groups: map[string]hopperGroup{
+		Limits:       caromLimits{DialBudget: "5s"},
+		Groups: map[string]caromGroup{
 			"default": {
 				Upstreams:     upURLs,
 				Strategy:      "roundrobin",
@@ -1323,7 +1323,7 @@ func runChaos(binPath string, echo *echoPool, clients int, dur time.Duration) (*
 	killedURL := killed.BaseURL()
 	failsBeforeKill := uint64(0)
 	if mText, err := hp.Metrics(); err == nil {
-		failsBeforeKill = parsePromCounter(mText, "hopper_upstream_dial_failures_total", "upstream")[killedURL]
+		failsBeforeKill = parsePromCounter(mText, "carom_upstream_dial_failures_total", "upstream")[killedURL]
 	}
 
 	// Phase 1: kill upstream 0 mid-run.
@@ -1351,7 +1351,7 @@ func runChaos(binPath string, echo *echoPool, clients int, dur time.Duration) (*
 			}
 		}
 		if mText, err := hp.Metrics(); err == nil {
-			f := parsePromCounter(mText, "hopper_upstream_dial_failures_total", "upstream")[killedURL]
+			f := parsePromCounter(mText, "carom_upstream_dial_failures_total", "upstream")[killedURL]
 			if f > lastFailVal {
 				lastFailVal = f
 				lastFailChanged = time.Now()
@@ -1473,16 +1473,16 @@ func runMemory(binPath string, echo *echoPool, targetTunnels int) (*memoryResult
 	}
 	defer u.Kill()
 
-	hp, err := startHopper(binPath, hopperConfig{
+	hp, err := startCarom(binPath, caromConfig{
 		DrainTimeout: "2s",
 		DefaultGroup: "default",
-		Limits: hopperLimits{
+		Limits: caromLimits{
 			IdleTimeout:  "5m",
 			DialBudget:   "10s",
 			MaxConns:     0,
 			MaxPerClient: 0,
 		},
-		Groups: map[string]hopperGroup{
+		Groups: map[string]caromGroup{
 			"default": {Upstreams: []string{u.URL(0)}, Strategy: "roundrobin"},
 		},
 	})
@@ -1555,7 +1555,7 @@ func runMemory(binPath string, echo *echoPool, targetTunnels int) (*memoryResult
 
 	var activeMetric int64
 	if mText, err := hp.Metrics(); err == nil {
-		if v, ok := parsePromGaugeInt(mText, "hopper_connections_active"); ok {
+		if v, ok := parsePromGaugeInt(mText, "carom_connections_active"); ok {
 			activeMetric = v
 		}
 	}
@@ -1606,9 +1606,9 @@ func sampleRSSKB(pid int) (int64, error) {
 
 func writeMemorySection(b *strings.Builder, r *memoryResult) {
 	fmt.Fprintf(b, "### (d) Memory (%d Idle Tunnels)\n\n", r.TargetTunnels)
-	fmt.Fprintf(b, "Measured via `ps -o rss= -p <PID>` on the `hopper` process (`idle_timeout=5m`, `max_conns=0`).\n\n")
+	fmt.Fprintf(b, "Measured via `ps -o rss= -p <PID>` on the `carom` process (`idle_timeout=5m`, `max_conns=0`).\n\n")
 	fmt.Fprintf(b, "| Metric | Value |\n|---|---|\n")
-	fmt.Fprintf(b, "| Idle tunnels held open | %d / %d (`hopper_connections_active=%d`) |\n",
+	fmt.Fprintf(b, "| Idle tunnels held open | %d / %d (`carom_connections_active=%d`) |\n",
 		r.OpenedTunnels, r.TargetTunnels, r.ActiveMetric)
 	fmt.Fprintf(b, "| RSS before | %d KiB (%.2f MiB) |\n", r.RSSBeforeKB, float64(r.RSSBeforeKB)/1024)
 	fmt.Fprintf(b, "| RSS after %d tunnels | %d KiB (%.2f MiB) |\n",

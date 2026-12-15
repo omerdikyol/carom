@@ -1,6 +1,6 @@
 .PHONY: build test vet bench fuzz loadtest
 build:
-	go build -o bin/hopper ./cmd/hopper
+	go build -o bin/carom ./cmd/carom
 vet:
 	go vet ./...
 test: vet
@@ -19,4 +19,4 @@ fuzz:
 
 # Load and chaos report on loopback: throughput, strategy spread, upstream kill/revive, idle-tunnel memory.
 loadtest: build
-	go run ./tools/loadtest -hopper bin/hopper -duration 10s -out docs/BENCHMARKS.generated.md
+	go run ./tools/loadtest -carom bin/carom -duration 10s -out docs/BENCHMARKS.generated.md

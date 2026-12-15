@@ -7,7 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/omerdikyol/hopper/internal/upstream"
+	"github.com/omerdikyol/carom/internal/upstream"
 )
 
 // Member is an upstream plus the live state strategies rank on.

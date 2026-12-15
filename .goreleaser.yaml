@@ -1,11 +1,11 @@
 version: 2
 
-project_name: hopper
+project_name: carom
 
 builds:
-  - id: hopper
-    main: ./cmd/hopper
-    binary: hopper
+  - id: carom
+    main: ./cmd/carom
+    binary: carom
     env:
       - CGO_ENABLED=0
     goos:

@@ -3,10 +3,10 @@ package proxy
 import (
 	"context"
 	"errors"
-	"github.com/omerdikyol/hopper/internal/acl"
-	"github.com/omerdikyol/hopper/internal/metrics"
-	"github.com/omerdikyol/hopper/internal/pool"
-	"github.com/omerdikyol/hopper/internal/upstream"
+	"github.com/omerdikyol/carom/internal/acl"
+	"github.com/omerdikyol/carom/internal/metrics"
+	"github.com/omerdikyol/carom/internal/pool"
+	"github.com/omerdikyol/carom/internal/upstream"
 	"io"
 	"log"
 	"net"
@@ -37,7 +37,7 @@ func echoServer(t testing.TB) string {
 	return ln.Addr().String()
 }
 
-func startHopper(t testing.TB, pl *pool.Pool) string {
+func startCarom(t testing.TB, pl *pool.Pool) string {
 	return startServer(t, &Server{Pool: pl})
 }
 
@@ -74,7 +74,7 @@ func roundTrip(t testing.TB, c net.Conn) {
 
 func TestSocks5AndConnectDirect(t *testing.T) {
 	echo := echoServer(t)
-	h := startHopper(t, pool.New([]*upstream.Upstream{mustUp(t, "direct")}, &pool.RoundRobin{}, pool.Options{Cooldown: time.Second}))
+	h := startCarom(t, pool.New([]*upstream.Upstream{mustUp(t, "direct")}, &pool.RoundRobin{}, pool.Options{Cooldown: time.Second}))
 	for _, scheme := range []string{"socks5", "http"} {
 		c, err := mustUp(t, scheme+"://"+h).Dial(context.Background(), echo)
 		if err != nil {
@@ -87,10 +87,10 @@ func TestSocks5AndConnectDirect(t *testing.T) {
 
 func TestChainedUpstreams(t *testing.T) {
 	echo := echoServer(t)
-	edge := startHopper(t, pool.New([]*upstream.Upstream{mustUp(t, "direct")}, &pool.RoundRobin{}, pool.Options{Cooldown: time.Second}))
+	edge := startCarom(t, pool.New([]*upstream.Upstream{mustUp(t, "direct")}, &pool.RoundRobin{}, pool.Options{Cooldown: time.Second}))
 	// middle forwards through edge via SOCKS5, front via middle's HTTP CONNECT
-	mid := startHopper(t, pool.New([]*upstream.Upstream{mustUp(t, "socks5://"+edge)}, &pool.RoundRobin{}, pool.Options{Cooldown: time.Second}))
-	front := startHopper(t, pool.New([]*upstream.Upstream{mustUp(t, "http://"+mid)}, &pool.RoundRobin{}, pool.Options{Cooldown: time.Second}))
+	mid := startCarom(t, pool.New([]*upstream.Upstream{mustUp(t, "socks5://"+edge)}, &pool.RoundRobin{}, pool.Options{Cooldown: time.Second}))
+	front := startCarom(t, pool.New([]*upstream.Upstream{mustUp(t, "http://"+mid)}, &pool.RoundRobin{}, pool.Options{Cooldown: time.Second}))
 	c, err := mustUp(t, "socks5://"+front).Dial(context.Background(), echo)
 	if err != nil {
 		t.Fatal(err)
@@ -104,10 +104,10 @@ func TestFailoverAndCooldown(t *testing.T) {
 	dead, _ := net.Listen("tcp", "127.0.0.1:0")
 	deadAddr := dead.Addr().String()
 	dead.Close()
-	good := startHopper(t, pool.New([]*upstream.Upstream{mustUp(t, "direct")}, &pool.RoundRobin{}, pool.Options{Cooldown: time.Second}))
+	good := startCarom(t, pool.New([]*upstream.Upstream{mustUp(t, "direct")}, &pool.RoundRobin{}, pool.Options{Cooldown: time.Second}))
 	d, g := mustUp(t, "socks5://"+deadAddr), mustUp(t, "socks5://"+good)
 	pl := pool.New([]*upstream.Upstream{d, g}, &pool.RoundRobin{}, pool.Options{Cooldown: time.Hour})
-	h := startHopper(t, pl)
+	h := startCarom(t, pl)
 	for i := 0; i < 4; i++ { // every request succeeds despite the dead upstream
 		c, err := mustUp(t, "socks5://"+h).Dial(context.Background(), echo)
 		if err != nil {
@@ -133,10 +133,10 @@ func TestTargetFailureDoesNotSidelineUpstreams(t *testing.T) {
 	closed, _ := net.Listen("tcp", "127.0.0.1:0")
 	closedAddr := closed.Addr().String()
 	closed.Close()
-	inner := startHopper(t, pool.New([]*upstream.Upstream{mustUp(t, "direct")}, &pool.RoundRobin{}, pool.Options{Cooldown: time.Hour}))
+	inner := startCarom(t, pool.New([]*upstream.Upstream{mustUp(t, "direct")}, &pool.RoundRobin{}, pool.Options{Cooldown: time.Hour}))
 	a, b := mustUp(t, "socks5://"+inner), mustUp(t, "direct")
 	pl := pool.New([]*upstream.Upstream{a, b}, &pool.RoundRobin{}, pool.Options{Cooldown: time.Hour})
-	h := startHopper(t, pl)
+	h := startCarom(t, pl)
 	start := time.Now()
 	if _, err := mustUp(t, "socks5://"+h).Dial(context.Background(), closedAddr); err == nil {
 		t.Fatal("dial to closed port should fail")
@@ -150,7 +150,7 @@ func TestTargetFailureDoesNotSidelineUpstreams(t *testing.T) {
 }
 
 func TestRejectsBadTargets(t *testing.T) {
-	h := startHopper(t, pool.New([]*upstream.Upstream{mustUp(t, "direct")}, &pool.RoundRobin{}, pool.Options{Cooldown: time.Second}))
+	h := startCarom(t, pool.New([]*upstream.Upstream{mustUp(t, "direct")}, &pool.RoundRobin{}, pool.Options{Cooldown: time.Second}))
 	for _, tgt := range []string{"host with space:80", "x:0", ":443", "a\r\nb:80"} {
 		if c, err := mustUp(t, "socks5://"+h).Dial(context.Background(), tgt); err == nil {
 			c.Close()
@@ -313,19 +313,19 @@ func TestMetricsRecordOutcomes(t *testing.T) {
 	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 		b.Reset()
 		m.WriteTo(&b) // wait until every handler has run its deferred Done()
-		if strings.Contains(b.String(), "hopper_connections_active 0\n") && strings.Contains(b.String(), `result="dial_failed"`) {
+		if strings.Contains(b.String(), "carom_connections_active 0\n") && strings.Contains(b.String(), `result="dial_failed"`) {
 			break
 		}
 	}
 	out := b.String()
 	for _, want := range []string{
-		`hopper_connections_finished_total{result="ok"} 1`,
-		`hopper_connections_finished_total{result="auth_failed"} 2`,
-		`hopper_connections_finished_total{result="denied"} 1`,
-		`hopper_connections_finished_total{result="dial_failed"} 1`,
-		"hopper_connections_active 0\n",
-		`hopper_bytes_total{direction="to_upstream"} 4`,
-		`hopper_bytes_total{direction="to_client"} 4`,
+		`carom_connections_finished_total{result="ok"} 1`,
+		`carom_connections_finished_total{result="auth_failed"} 2`,
+		`carom_connections_finished_total{result="denied"} 1`,
+		`carom_connections_finished_total{result="dial_failed"} 1`,
+		"carom_connections_active 0\n",
+		`carom_bytes_total{direction="to_upstream"} 4`,
+		`carom_bytes_total{direction="to_client"} 4`,
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%s", want, out)

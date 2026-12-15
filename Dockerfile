@@ -7,16 +7,16 @@ COPY internal/ ./internal/
 
 ARG TARGETOS=linux
 ARG TARGETARCH
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/hopper ./cmd/hopper
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/carom ./cmd/carom
 
 FROM gcr.io/distroless/static:nonroot
 
-COPY --from=builder /out/hopper /usr/local/bin/hopper
+COPY --from=builder /out/carom /usr/local/bin/carom
 USER nonroot:nonroot
 
 EXPOSE 1080 9090
 
-# Binding a non-loopback address needs credentials (HOPPER_AUTH) or -allow-open;
-# hopper refuses to start as an open proxy otherwise.
-ENTRYPOINT ["/usr/local/bin/hopper"]
+# Binding a non-loopback address needs credentials (CAROM_AUTH) or -allow-open;
+# carom refuses to start as an open proxy otherwise.
+ENTRYPOINT ["/usr/local/bin/carom"]
 CMD ["-listen", "0.0.0.0:1080"]

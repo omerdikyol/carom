@@ -1,4 +1,4 @@
-// Package admin serves hopper's operational endpoints: /metrics (Prometheus),
+// Package admin serves carom's operational endpoints: /metrics (Prometheus),
 // /pools (JSON snapshot of every group) and /healthz.
 //
 // There is no authentication: bind it to loopback or a management network.
@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/omerdikyol/hopper/internal/metrics"
-	"github.com/omerdikyol/hopper/internal/pool"
+	"github.com/omerdikyol/carom/internal/metrics"
+	"github.com/omerdikyol/carom/internal/pool"
 )
 
 // Pools returns the live groups; it is called per request so reloads show up.
@@ -59,7 +59,7 @@ func Handler(m *metrics.Metrics, pools Pools, token string) http.Handler {
 		if r.URL.Path != "/healthz" {
 			got := sha256.Sum256([]byte(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")))
 			if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") || subtle.ConstantTimeCompare(got[:], want[:]) != 1 {
-				w.Header().Set("WWW-Authenticate", `Bearer realm="hopper"`)
+				w.Header().Set("WWW-Authenticate", `Bearer realm="carom"`)
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 				return
 			}
@@ -75,10 +75,10 @@ func writeUpstreamGauges(w http.ResponseWriter, pools map[string]*pool.Pool) {
 	}
 	sort.Strings(names)
 	var b strings.Builder
-	b.WriteString("# HELP hopper_upstream_up 1 when the upstream's circuit breaker is closed.\n# TYPE hopper_upstream_up gauge\n")
+	b.WriteString("# HELP carom_upstream_up 1 when the upstream's circuit breaker is closed.\n# TYPE carom_upstream_up gauge\n")
 	var active, lat strings.Builder
-	active.WriteString("# HELP hopper_upstream_active_connections Connections in flight through the upstream.\n# TYPE hopper_upstream_active_connections gauge\n")
-	lat.WriteString("# HELP hopper_upstream_latency_seconds Smoothed (EWMA) handshake latency.\n# TYPE hopper_upstream_latency_seconds gauge\n")
+	active.WriteString("# HELP carom_upstream_active_connections Connections in flight through the upstream.\n# TYPE carom_upstream_active_connections gauge\n")
+	lat.WriteString("# HELP carom_upstream_latency_seconds Smoothed (EWMA) handshake latency.\n# TYPE carom_upstream_latency_seconds gauge\n")
 	for _, n := range names {
 		for _, s := range pools[n].Snapshot() {
 			l := fmt.Sprintf(`{group="%s",upstream="%s"}`, metrics.EscapeLabel(n), metrics.EscapeLabel(s.Upstream))
@@ -86,9 +86,9 @@ func writeUpstreamGauges(w http.ResponseWriter, pools map[string]*pool.Pool) {
 			if s.State == "closed" {
 				up = 1
 			}
-			fmt.Fprintf(&b, "hopper_upstream_up%s %d\n", l, up)
-			fmt.Fprintf(&active, "hopper_upstream_active_connections%s %d\n", l, s.Active)
-			fmt.Fprintf(&lat, "hopper_upstream_latency_seconds%s %g\n", l, (time.Duration(s.Latency)).Seconds())
+			fmt.Fprintf(&b, "carom_upstream_up%s %d\n", l, up)
+			fmt.Fprintf(&active, "carom_upstream_active_connections%s %d\n", l, s.Active)
+			fmt.Fprintf(&lat, "carom_upstream_latency_seconds%s %g\n", l, (time.Duration(s.Latency)).Seconds())
 		}
 	}
 	fmt.Fprint(w, b.String(), active.String(), lat.String())

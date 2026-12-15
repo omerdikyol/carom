@@ -25,15 +25,15 @@ func TestExposition(t *testing.T) {
 	m.Bytes(10, 20)
 	out := render(m)
 	for _, want := range []string{
-		"hopper_connections_active 1\n",
-		`hopper_connections_accepted_total{protocol="socks5"} 1`,
-		`hopper_connections_finished_total{result="ok"} 1`,
-		`hopper_upstream_dial_failures_total{upstream="socks5://a:1"} 1`,
-		`hopper_upstream_dial_seconds_bucket{upstream="socks5://a:1\"x",le="0.025"} 0`,
-		`hopper_upstream_dial_seconds_bucket{upstream="socks5://a:1\"x",le="0.05"} 1`, // cumulative, label escaped
-		`hopper_upstream_dial_seconds_bucket{upstream="socks5://a:1\"x",le="+Inf"} 2`,
-		`hopper_upstream_dial_seconds_count{upstream="socks5://a:1\"x"} 2`,
-		`hopper_bytes_total{direction="to_client"} 20`,
+		"carom_connections_active 1\n",
+		`carom_connections_accepted_total{protocol="socks5"} 1`,
+		`carom_connections_finished_total{result="ok"} 1`,
+		`carom_upstream_dial_failures_total{upstream="socks5://a:1"} 1`,
+		`carom_upstream_dial_seconds_bucket{upstream="socks5://a:1\"x",le="0.025"} 0`,
+		`carom_upstream_dial_seconds_bucket{upstream="socks5://a:1\"x",le="0.05"} 1`, // cumulative, label escaped
+		`carom_upstream_dial_seconds_bucket{upstream="socks5://a:1\"x",le="+Inf"} 2`,
+		`carom_upstream_dial_seconds_count{upstream="socks5://a:1\"x"} 2`,
+		`carom_bytes_total{direction="to_client"} 20`,
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%s", want, out)
@@ -65,7 +65,7 @@ func TestConcurrent(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	if !strings.Contains(render(m), `hopper_connections_accepted_total{protocol="socks5"} 5000`) || !strings.Contains(render(m), "hopper_connections_active 0\n") {
+	if !strings.Contains(render(m), `carom_connections_accepted_total{protocol="socks5"} 5000`) || !strings.Contains(render(m), "carom_connections_active 0\n") {
 		t.Fatal("lost updates under concurrency")
 	}
 }

@@ -13,7 +13,7 @@ jobs:
           go-version-file: go.mod
       - run: go vet ./...
       - run: go test -race -count=1 ./...
-      - run: go build ./cmd/hopper
+      - run: go build ./cmd/carom
   fuzz-smoke:
     runs-on: ubuntu-latest
     steps:
