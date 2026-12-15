@@ -373,7 +373,8 @@ func (s *Server) dial(pl *pool.Pool, key, target string) (*pool.Member, net.Conn
 	}
 	ctx, cancel := context.WithTimeout(s.forceContext(), budget)
 	defer cancel() // the budget covers every upstream tried for this request
-	for _, m := range pl.Order(key) {
+	ordered, trial := pl.OrderTrial(key)
+	for _, m := range ordered {
 		if ctx.Err() != nil {
 			errs = append(errs, "dial budget exhausted")
 			break
@@ -391,7 +392,11 @@ func (s *Server) dial(pl *pool.Pool, key, target string) (*pool.Member, net.Conn
 		if errors.As(err, &te) {
 			return nil, nil, err // destination problem: keep the hop healthy, don't retry others
 		}
-		pl.Fail(m)
+		if m == trial {
+			pl.FailTrial(m)
+		} else {
+			pl.Fail(m)
+		}
 		errs = append(errs, m.Up.Raw+": "+err.Error())
 	}
 	return nil, nil, errors.New(strings.Join(errs, "; "))

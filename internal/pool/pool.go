@@ -117,6 +117,14 @@ func (p *Pool) Members() []*Member { return p.members }
 // whose open period has elapsed becomes half-open and is offered to exactly
 // one connection until that trial resolves (or trialTimeout passes).
 func (p *Pool) Order(key string) []*Member {
+	ms, _ := p.OrderTrial(key)
+	return ms
+}
+
+// OrderTrial is Order plus the member, if any, for which this call took the
+// half-open trial. Only a failure reported through FailTrial for that member
+// may reopen a half-open breaker.
+func (p *Pool) OrderTrial(key string) (ordered []*Member, trial *Member) {
 	var usable, held []*Member
 	now := p.now()
 	p.mu.Lock()
@@ -130,6 +138,7 @@ func (p *Pool) Order(key string) []*Member {
 			usable = append(usable, m)
 		case m.state == HalfOpen && now.Sub(m.trialAt) >= trialTimeout:
 			m.trialAt = now
+			trial = m
 			usable = append(usable, m)
 		default:
 			held = append(held, m)
@@ -139,7 +148,7 @@ func (p *Pool) Order(key string) []*Member {
 	if len(usable) > 1 {
 		usable = p.strat.Rank(usable, key)
 	}
-	return append(usable, held...)
+	return append(usable, held...), trial
 }
 
 // Success records a completed handshake and its latency and closes the breaker.
@@ -151,13 +160,21 @@ func (p *Pool) Success(m *Member, d time.Duration) {
 }
 
 // Fail counts a failure of the upstream itself (not of the destination).
-// A half-open trial failing, or Threshold consecutive failures while closed,
-// opens the breaker for Cooldown * 2^trips (capped at MaxBackoff).
-func (p *Pool) Fail(m *Member) {
+// Threshold consecutive failures while closed open the breaker for
+// Cooldown * 2^trips (capped at MaxBackoff). Failures of a member the breaker
+// is already holding (open, or half-open without being the trial) are
+// last-resort attempts and change nothing.
+func (p *Pool) Fail(m *Member) { p.fail(m, false) }
+
+// FailTrial reports the failure of the half-open trial connection, or of a
+// probe: unlike Fail it reopens a half-open breaker with a longer backoff.
+func (p *Pool) FailTrial(m *Member) { p.fail(m, true) }
+
+func (p *Pool) fail(m *Member, trial bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if m.state == Open {
-		return // last-resort attempt on a held member: don't escalate the backoff
+	if m.state == Open || (m.state == HalfOpen && !trial) {
+		return
 	}
 	if m.state == Closed {
 		if m.fails++; m.fails < p.opt.Threshold {
