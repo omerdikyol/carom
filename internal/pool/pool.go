@@ -148,6 +148,19 @@ func (p *Pool) OrderTrial(key string) (ordered []*Member, trial *Member) {
 	if len(usable) > 1 {
 		usable = p.strat.Rank(usable, key)
 	}
+	if trial != nil {
+		// The request holding the trial must actually dial it, so it goes first.
+		// If the strategy had ranked another member ahead, that member answering
+		// would leave the trial unused until trialTimeout. A failing trial just
+		// falls through to the next member within the same request.
+		for i, m := range usable {
+			if m == trial {
+				copy(usable[1:i+1], usable[:i])
+				usable[0] = trial
+				break
+			}
+		}
+	}
 	return append(usable, held...), trial
 }
 

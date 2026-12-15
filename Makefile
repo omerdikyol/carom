@@ -1,4 +1,4 @@
-.PHONY: build test vet bench fuzz loadtest
+.PHONY: build test vet bench fuzz loadtest demo
 build:
 	go build -o bin/carom ./cmd/carom
 vet:
@@ -20,3 +20,7 @@ fuzz:
 # Load and chaos report on loopback: throughput, strategy spread, upstream kill/revive, idle-tunnel memory.
 loadtest: build
 	go run ./tools/loadtest -carom bin/carom -duration 10s -out docs/BENCHMARKS.generated.md
+
+# Failover demo: kill an upstream mid-traffic and watch the breaker and the probe.
+demo: build
+	scripts/demo-failover.sh
