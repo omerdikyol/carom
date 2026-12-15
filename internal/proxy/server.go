@@ -16,26 +16,124 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 // Server accepts SOCKS5 and HTTP CONNECT on one port (first byte 0x05 = SOCKS5).
 type Server struct {
-	Pool *pool.Pool
+	Pool *pool.Pool // used when no Router is set
 	Log  *log.Logger
 	Auth *Credentials // nil = open listener (keep it on loopback)
 	ACL  *acl.ACL     // nil = every destination allowed
+
+	router atomic.Pointer[routerBox]
+
+	mu      sync.Mutex
+	closing bool
+	lns     []net.Listener
+	conns   map[net.Conn]struct{}
+	wg      sync.WaitGroup
 }
+
+// Router picks the pool that serves a destination host. It is consulted for
+// every connection, so an atomically swapped Router gives hot reload: new
+// connections see the new pools, running ones finish on the old.
+type Router interface{ Pool(host string) *pool.Pool }
+
+type routerBox struct{ Router }
+
+// SetRouter installs (or replaces) the router; safe to call while serving.
+func (s *Server) SetRouter(r Router) { s.router.Store(&routerBox{r}) }
+
+func (s *Server) poolFor(host string) *pool.Pool {
+	if b := s.router.Load(); b != nil {
+		return b.Pool(host)
+	}
+	return s.Pool
+}
+
+// ErrServerClosed is returned by Serve after Shutdown.
+var ErrServerClosed = errors.New("proxy: server closed")
 
 var errDenied = errors.New("destination denied by ACL")
 
 func (s *Server) Serve(ln net.Listener) error {
+	s.mu.Lock()
+	if s.closing {
+		s.mu.Unlock()
+		ln.Close()
+		return ErrServerClosed
+	}
+	s.lns = append(s.lns, ln)
+	s.mu.Unlock()
 	for {
 		c, err := ln.Accept()
 		if err != nil {
+			s.mu.Lock()
+			closing := s.closing
+			s.mu.Unlock()
+			if closing {
+				return ErrServerClosed
+			}
 			return err
 		}
-		go s.handle(c)
+		if !s.track(c) {
+			c.Close()
+			continue
+		}
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			defer s.untrack(c)
+			s.handle(c)
+		}()
+	}
+}
+
+// track registers c so Shutdown can force-close it; false once shutting down.
+func (s *Server) track(c net.Conn) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closing {
+		return false
+	}
+	if s.conns == nil {
+		s.conns = map[net.Conn]struct{}{}
+	}
+	s.conns[c] = struct{}{}
+	return true
+}
+
+func (s *Server) untrack(c net.Conn) {
+	s.mu.Lock()
+	delete(s.conns, c)
+	s.mu.Unlock()
+	c.Close()
+}
+
+// Shutdown stops accepting, then waits for in-flight connections to finish.
+// If ctx ends first, the remaining connections are closed and ctx.Err() returned.
+func (s *Server) Shutdown(ctx context.Context) error {
+	s.mu.Lock()
+	s.closing = true
+	for _, ln := range s.lns {
+		ln.Close()
+	}
+	s.mu.Unlock()
+	done := make(chan struct{})
+	go func() { s.wg.Wait(); close(done) }()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		s.mu.Lock()
+		for c := range s.conns {
+			c.Close()
+		}
+		s.mu.Unlock()
+		<-done
+		return ctx.Err()
 	}
 }
 
@@ -67,13 +165,18 @@ func (s *Server) handle(c net.Conn) {
 		reply(false, errDenied)
 		return
 	}
-	m, rc, err := s.dial(clientKey(c), target)
+	h, _, _ := net.SplitHostPort(target)
+	m, rc, err := s.dial(s.poolFor(h), clientKey(c), target)
 	reply(err == nil, err)
 	if err != nil {
 		s.Log.Printf("%s -> %s failed: %v", c.RemoteAddr(), target, err)
 		return
 	}
-	defer rc.Close()
+	if !s.track(rc) {
+		rc.Close()
+		return
+	}
+	defer s.untrack(rc)
 	defer m.Acquire()()
 	s.Log.Printf("%s -> %s via %s", c.RemoteAddr(), target, m.Up.Raw)
 	relay(c, br, rc)
@@ -87,22 +190,22 @@ func clientKey(c net.Conn) string {
 }
 
 // dial tries each upstream once, in the pool's order, until one connects.
-func (s *Server) dial(key, target string) (*pool.Member, net.Conn, error) {
+func (s *Server) dial(pl *pool.Pool, key, target string) (*pool.Member, net.Conn, error) {
 	var errs []string
-	for _, m := range s.Pool.Order(key) {
+	for _, m := range pl.Order(key) {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		start := time.Now()
 		rc, err := m.Up.Dial(ctx, target)
 		cancel()
 		if err == nil {
-			s.Pool.Success(m, time.Since(start))
+			pl.Success(m, time.Since(start))
 			return m, rc, nil
 		}
 		var te upstream.TargetError
 		if errors.As(err, &te) {
 			return nil, nil, err // destination problem: keep the hop healthy, don't retry others
 		}
-		s.Pool.Fail(m)
+		pl.Fail(m)
 		errs = append(errs, m.Up.Raw+": "+err.Error())
 	}
 	return nil, nil, errors.New(strings.Join(errs, "; "))
