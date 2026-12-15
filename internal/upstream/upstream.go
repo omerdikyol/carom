@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -98,7 +99,9 @@ func ValidHost(h string) bool {
 		return true
 	}
 	for i := 0; i < len(h); i++ {
-		if h[i] <= 0x20 || h[i] == 0x7f || h[i] == ':' {
+		// controls, space and DEL end a request line; the rest are URL/authority
+		// delimiters that would make "host:port" ambiguous when re-split
+		if h[i] <= 0x20 || h[i] == 0x7f || strings.IndexByte(":[]/\\@?#%", h[i]) >= 0 {
 			return false
 		}
 	}
