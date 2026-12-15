@@ -29,6 +29,12 @@ type Server struct {
 	Metrics *metrics.Metrics // nil = no instrumentation
 	ACL     *acl.ACL         // nil = every destination allowed
 
+	// Limits; zero values mean "no limit" except DialBudget (default 30s).
+	IdleTimeout  time.Duration // close a tunnel after this long without data in either direction
+	MaxConns     int           // concurrent client connections
+	MaxPerClient int           // concurrent client connections per client IP
+	DialBudget   time.Duration // total time to find a working upstream for one request
+
 	router atomic.Pointer[routerBox]
 	rules  atomic.Pointer[acl.ACL]
 
@@ -36,6 +42,8 @@ type Server struct {
 	closing bool
 	lns     []net.Listener
 	conns   map[net.Conn]struct{}
+	nconn   int
+	perIP   map[string]int
 	wg      sync.WaitGroup
 }
 
@@ -103,13 +111,48 @@ func (s *Server) Serve(ln net.Listener) error {
 			c.Close()
 			continue
 		}
+		key := clientKey(c)
+		if reason := s.admit(key); reason != "" {
+			s.Metrics.Rejected(reason)
+			s.Log.Printf("%s rejected: %s", c.RemoteAddr(), reason)
+			s.untrack(c)
+			continue
+		}
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
+			defer s.release(key)
 			defer s.untrack(c)
 			s.handle(c)
 		}()
 	}
+}
+
+// admit enforces MaxConns and MaxPerClient; "" means admitted.
+func (s *Server) admit(key string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.MaxConns > 0 && s.nconn >= s.MaxConns {
+		return "rejected_max_conns"
+	}
+	if s.MaxPerClient > 0 && s.perIP[key] >= s.MaxPerClient {
+		return "rejected_per_client"
+	}
+	if s.perIP == nil {
+		s.perIP = map[string]int{}
+	}
+	s.nconn++
+	s.perIP[key]++
+	return ""
+}
+
+func (s *Server) release(key string) {
+	s.mu.Lock()
+	s.nconn--
+	if s.perIP[key]--; s.perIP[key] <= 0 {
+		delete(s.perIP, key)
+	}
+	s.mu.Unlock()
 }
 
 // track registers c so Shutdown can force-close it; false once shutting down.
@@ -216,7 +259,7 @@ func (s *Server) handle(c net.Conn) {
 	defer s.untrack(rc)
 	defer m.Acquire()()
 	s.Log.Printf("%s -> %s via %s", c.RemoteAddr(), target, m.Up.Raw)
-	up, down := relay(c, br, rc)
+	up, down := relay(c, br, rc, s.IdleTimeout)
 	s.Metrics.Bytes(up, down)
 }
 
@@ -230,11 +273,19 @@ func clientKey(c net.Conn) string {
 // dial tries each upstream once, in the pool's order, until one connects.
 func (s *Server) dial(pl *pool.Pool, key, target string) (*pool.Member, net.Conn, error) {
 	var errs []string
+	budget := s.DialBudget
+	if budget <= 0 {
+		budget = 30 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
+	defer cancel() // the budget covers every upstream tried for this request
 	for _, m := range pl.Order(key) {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		if ctx.Err() != nil {
+			errs = append(errs, "dial budget exhausted")
+			break
+		}
 		start := time.Now()
 		rc, err := m.Up.Dial(ctx, target)
-		cancel()
 		var te upstream.TargetError
 		if !errors.As(err, &te) {
 			s.Metrics.Dial(m.Up.Raw, time.Since(start), err)
@@ -252,22 +303,54 @@ func (s *Server) dial(pl *pool.Pool, key, target string) (*pool.Member, net.Conn
 	return nil, nil, errors.New(strings.Join(errs, "; "))
 }
 
-func relay(c net.Conn, br *bufio.Reader, rc net.Conn) (up, down int64) {
+// relay copies both directions until each side finishes. With idle > 0 a
+// tunnel that moves no data for that long is closed, which also frees the two
+// goroutines when a peer goes silent without a FIN.
+func relay(c net.Conn, br *bufio.Reader, rc net.Conn, idle time.Duration) (up, down int64) {
 	var wg sync.WaitGroup
 	wg.Add(2)
-	half := func(dst net.Conn, src io.Reader, n *int64) {
+	half := func(dst, srcConn net.Conn, src io.Reader, n *int64) {
 		defer wg.Done()
-		*n, _ = io.Copy(dst, src)
+		*n, _ = copyIdle(dst, srcConn, src, idle)
 		if t, ok := dst.(*net.TCPConn); ok {
 			t.CloseWrite()
 		} else {
 			dst.Close()
 		}
 	}
-	go half(rc, br, &up) // br may hold bytes the client sent right after the handshake
-	go half(c, rc, &down)
+	go half(rc, c, br, &up) // br may hold bytes the client sent right after the handshake
+	go half(c, rc, rc, &down)
 	wg.Wait()
 	return up, down
+}
+
+var bufPool = sync.Pool{New: func() any { b := make([]byte, 32<<10); return &b }}
+
+func copyIdle(dst, srcConn net.Conn, src io.Reader, idle time.Duration) (n int64, err error) {
+	if idle <= 0 {
+		return io.Copy(dst, src)
+	}
+	bp := bufPool.Get().(*[]byte)
+	defer bufPool.Put(bp)
+	buf := *bp
+	for {
+		srcConn.SetReadDeadline(time.Now().Add(idle))
+		nr, rerr := src.Read(buf)
+		if nr > 0 {
+			dst.SetWriteDeadline(time.Now().Add(idle))
+			nw, werr := dst.Write(buf[:nr])
+			n += int64(nw)
+			if werr != nil {
+				return n, werr
+			}
+		}
+		if rerr != nil {
+			if rerr == io.EOF {
+				rerr = nil
+			}
+			return n, rerr
+		}
+	}
 }
 
 func socks5Accept(br *bufio.Reader, c net.Conn, auth *Credentials) (string, func(bool, error), error) {
