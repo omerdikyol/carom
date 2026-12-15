@@ -51,7 +51,7 @@ One goroutine per client connection plus two copy goroutines per tunnel. Shared 
 
 ## Known limits
 
-- TCP `CONNECT` only: no UDP ASSOCIATE, no BIND, no plain-HTTP forwarding.
+- No SOCKS5 BIND. Plain-HTTP forwarding handles `http://` request lines one request per upstream connection (no keep-alive reuse, no HTTP/2, no `Upgrade`/WebSocket outside CONNECT).
 - CIDR/`private` ACL rules match literal IPs only; hostnames are not resolved by the ACL.
 - Health is TCP-level probing plus real traffic; there is no application-level probe through the upstream.
 - The `latency` strategy never re-explores a member once it has a bad average, apart from breaker recovery.

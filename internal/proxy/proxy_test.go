@@ -10,7 +10,10 @@ import (
 	"io"
 	"log"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -668,5 +671,74 @@ func TestResolveACLChecksResolvedAddressesAndPinsDirect(t *testing.T) {
 	}
 	if err := dial(on, "gone.test"); err == nil {
 		t.Fatal("unresolvable name must fail")
+	}
+}
+
+func TestPlainHTTPForwarding(t *testing.T) {
+	var gotAuth, gotConn, gotProxyConn, gotBody, gotHost, gotURI string
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth, gotConn, gotProxyConn = r.Header.Get("Proxy-Authorization"), r.Header.Get("Proxy-Connection"), r.Header.Get("Proxy-Connection")
+		b, _ := io.ReadAll(r.Body)
+		gotBody, gotHost, gotURI = string(b), r.Host, r.RequestURI
+		w.Header().Set("X-Origin", "yes")
+		w.WriteHeader(201)
+		io.WriteString(w, "hello from origin")
+	}))
+	defer origin.Close()
+	h := startServer(t, &Server{Pool: directPool(t), Auth: NewCredentials("u", "p")})
+	proxyURL, _ := url.Parse("http://u:p@" + h)
+	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)}, Timeout: 5 * time.Second}
+
+	resp, err := client.Post(origin.URL+"/path?q=1", "text/plain", strings.NewReader("body-bytes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 201 || string(body) != "hello from origin" || resp.Header.Get("X-Origin") != "yes" {
+		t.Fatalf("response not relayed: %d %q %v", resp.StatusCode, body, resp.Header)
+	}
+	if gotBody != "body-bytes" || gotURI != "/path?q=1" || gotHost != strings.TrimPrefix(origin.URL, "http://") {
+		t.Fatalf("origin saw body=%q uri=%q host=%q", gotBody, gotURI, gotHost)
+	}
+	if gotAuth != "" || gotProxyConn != "" {
+		t.Fatalf("proxy-only headers leaked to the origin: auth=%q proxy-connection=%q conn=%q", gotAuth, gotProxyConn, gotConn)
+	}
+
+	// without credentials the proxy answers 407, even for plain HTTP
+	bare := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(&url.URL{Scheme: "http", Host: h})}, Timeout: 5 * time.Second}
+	resp, err = bare.Get(origin.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 407 {
+		t.Fatalf("want 407, got %d", resp.StatusCode)
+	}
+}
+
+func TestPlainHTTPForwardingRespectsACLAndOriginForm(t *testing.T) {
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") }))
+	defer origin.Close()
+	rules, _ := acl.Parse(strings.NewReader("deny private\n"))
+	h := startServer(t, &Server{Pool: directPool(t), ACL: rules})
+	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(&url.URL{Scheme: "http", Host: h})}, Timeout: 5 * time.Second}
+	resp, err := client.Get(origin.URL) // origin is on 127.0.0.1: private
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 403 {
+		t.Fatalf("ACL must apply to forwarded requests: got %d", resp.StatusCode)
+	}
+	// an origin-form request (not a proxy request) is refused, not served
+	c, _ := net.Dial("tcp", h)
+	defer c.Close()
+	io.WriteString(c, "GET /index HTTP/1.1\r\nHost: example.com\r\n\r\n")
+	c.SetDeadline(time.Now().Add(3 * time.Second))
+	buf := make([]byte, 12)
+	io.ReadFull(c, buf)
+	if string(buf[9:12]) != "405" {
+		t.Fatalf("want 405, got %q", buf)
 	}
 }

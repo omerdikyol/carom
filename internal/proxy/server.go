@@ -299,10 +299,11 @@ func (s *Server) handle(c net.Conn) {
 
 	var target string
 	var reply func(ok bool, err error)
+	var fwd *http.Request
 	if proto == "socks5" {
 		target, reply, err = socks5Accept(br, c, s.Auth)
 	} else {
-		target, reply, err = connectAccept(br, c, s.Auth)
+		target, reply, fwd, err = connectAccept(br, c, s.Auth)
 	}
 	if err != nil {
 		result = "bad_request"
@@ -358,8 +359,39 @@ func (s *Server) handle(c net.Conn) {
 	defer s.untrack(rc)
 	defer m.Acquire()()
 	s.Log.Printf("%s -> %s via %s", c.RemoteAddr(), target, m.Up.Raw)
+	if fwd != nil {
+		up, down := forward(c, rc, fwd, s.IdleTimeout)
+		s.Metrics.Bytes(up, down)
+		return
+	}
 	up, down := relay(c, br, rc, s.IdleTimeout)
 	s.Metrics.Bytes(up, down)
+}
+
+// forward sends one plain-HTTP request through rc and streams the response
+// back until the origin closes (the request carries Connection: close). The
+// request body is streamed from the client, not buffered.
+func forward(c, rc net.Conn, req *http.Request, idle time.Duration) (up, down int64) {
+	cw := &countWriter{w: rc}
+	if err := req.Write(cw); err != nil {
+		io.WriteString(c, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+		return cw.n, 0
+	}
+	var last atomic.Int64
+	last.Store(time.Now().UnixNano())
+	down, _ = copyIdle(c, rc, rc, idle, &last)
+	return cw.n, down
+}
+
+type countWriter struct {
+	w io.Writer
+	n int64
+}
+
+func (c *countWriter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	c.n += int64(n)
+	return n, err
 }
 
 const maxHandshake = 64 << 10
@@ -637,32 +669,65 @@ func socks5Login(br *bufio.Reader, c net.Conn, auth *Credentials) error {
 	return err
 }
 
-func connectAccept(br *bufio.Reader, c net.Conn, auth *Credentials) (string, func(bool, error), error) {
+// connectAccept parses an HTTP proxy request. CONNECT returns a tunnel
+// target; a plain "GET http://host/..." style request returns the same plus
+// the request to forward (fwd != nil), which the caller sends through the
+// chosen upstream instead of tunnelling.
+func connectAccept(br *bufio.Reader, c net.Conn, auth *Credentials) (target string, reply func(bool, error), fwd *http.Request, err error) {
 	req, err := http.ReadRequest(br)
 	if err != nil {
-		return "", nil, err
-	}
-	if req.Method != http.MethodConnect {
-		io.WriteString(c, "HTTP/1.1 405 Method Not Allowed\r\nAllow: CONNECT\r\nContent-Length: 0\r\n\r\n")
-		return "", nil, fmt.Errorf("http: %s not supported, only CONNECT", req.Method)
+		return "", nil, nil, err
 	}
 	if auth != nil && !auth.checkBasic(req.Header.Get("Proxy-Authorization")) {
 		io.WriteString(c, "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"hopper\"\r\nContent-Length: 0\r\n\r\n")
-		return "", nil, fmt.Errorf("http: %w", errAuth)
+		return "", nil, nil, fmt.Errorf("http: %w", errAuth)
 	}
-	h, ps, err := net.SplitHostPort(req.RequestURI) // authority-form only: host:port
-	port, perr := strconv.ParseUint(ps, 10, 16)
-	if err != nil || perr != nil || port == 0 || !upstream.ValidHost(h) {
+	bad := func(format string, a ...any) (string, func(bool, error), *http.Request, error) {
 		io.WriteString(c, "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
-		return "", nil, fmt.Errorf("http: bad CONNECT target %q", req.RequestURI)
+		return "", nil, nil, fmt.Errorf(format, a...)
 	}
-	return net.JoinHostPort(h, ps), func(ok bool, err error) {
-		if ok {
-			io.WriteString(c, "HTTP/1.1 200 Connection Established\r\n\r\n")
-		} else if errors.Is(err, errDenied) {
+	failure := func(ok bool, err error) {
+		if errors.Is(err, errDenied) {
 			io.WriteString(c, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
 		} else {
 			io.WriteString(c, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
 		}
-	}, nil
+	}
+	if req.Method == http.MethodConnect {
+		h, ps, err := net.SplitHostPort(req.RequestURI) // authority-form only: host:port
+		port, perr := strconv.ParseUint(ps, 10, 16)
+		if err != nil || perr != nil || port == 0 || !upstream.ValidHost(h) {
+			return bad("http: bad CONNECT target %q", req.RequestURI)
+		}
+		return net.JoinHostPort(h, ps), func(ok bool, err error) {
+			if ok {
+				io.WriteString(c, "HTTP/1.1 200 Connection Established\r\n\r\n")
+				return
+			}
+			failure(ok, err)
+		}, nil, nil
+	}
+	// plain HTTP forwarding: absolute-form request line, http scheme only
+	if !req.URL.IsAbs() || req.URL.Scheme != "http" {
+		io.WriteString(c, "HTTP/1.1 405 Method Not Allowed\r\nAllow: CONNECT\r\nContent-Length: 0\r\n\r\n")
+		return "", nil, nil, fmt.Errorf("http: %s %q is neither CONNECT nor an absolute http:// request", req.Method, req.RequestURI)
+	}
+	h, ps := req.URL.Hostname(), req.URL.Port()
+	if ps == "" {
+		ps = "80"
+	}
+	if port, perr := strconv.ParseUint(ps, 10, 16); perr != nil || port == 0 || !upstream.ValidHost(h) {
+		return bad("http: bad request target %q", req.RequestURI)
+	}
+	// Hop-by-hop and proxy-only headers must not reach the origin; one request
+	// per upstream connection keeps framing simple (Connection: close).
+	for _, k := range []string{"Proxy-Authorization", "Proxy-Connection", "Connection", "Keep-Alive", "Te", "Trailer", "Upgrade"} {
+		req.Header.Del(k)
+	}
+	req.RequestURI, req.Close, req.Host = "", true, req.URL.Host
+	return net.JoinHostPort(h, ps), func(ok bool, err error) {
+		if !ok {
+			failure(ok, err)
+		}
+	}, req, nil
 }

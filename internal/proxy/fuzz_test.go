@@ -55,11 +55,13 @@ func FuzzConnectAccept(f *testing.F) {
 	f.Add([]byte("CONNECT /x HTTP/1.1\r\nHost: 127.0.0.1:22\r\n\r\n"))
 	f.Add([]byte("CONNECT a:80 HTTP/1.1\r\nProxy-Authorization: Basic YTpi\r\n\r\n"))
 	f.Add([]byte("GET http://x/ HTTP/1.1\r\n\r\n"))
+	f.Add([]byte("GET http://127.1:80/ HTTP/1.1\r\nHost: x\r\n\r\n"))
+	f.Add([]byte("POST http://a:8080/p HTTP/1.1\r\nContent-Length: 3\r\n\r\nabc"))
 	creds := NewCredentials("a", "b")
 	f.Fuzz(func(t *testing.T, data []byte) {
 		for _, auth := range []*Credentials{nil, creds} {
 			feed(data, func(br *bufio.Reader, c net.Conn) {
-				if target, _, err := connectAccept(br, c, auth); err == nil {
+				if target, _, _, err := connectAccept(br, c, auth); err == nil {
 					checkTarget(t, target)
 				}
 			})
