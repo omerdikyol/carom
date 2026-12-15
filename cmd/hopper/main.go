@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/tls"
 	"flag"
+	"fmt"
 	"github.com/omerdikyol/hopper/internal/admin"
 	"github.com/omerdikyol/hopper/internal/metrics"
 	"github.com/omerdikyol/hopper/internal/pool"
@@ -24,6 +25,9 @@ import (
 	"github.com/omerdikyol/hopper/internal/config"
 	"github.com/omerdikyol/hopper/internal/proxy"
 )
+
+// version is set at release time: -ldflags "-X main.version=1.2.3".
+var version = "dev"
 
 func main() {
 	cfgFile := flag.String("config", "", "JSON config file (groups, routes, ...); SIGHUP reloads it. Replaces the upstream flags below")
@@ -46,7 +50,12 @@ func main() {
 	tlsKey := flag.String("tls-key", "", "private key for -tls-cert")
 	adminToken := flag.String("admin-token", "", "require this bearer token on /metrics and /pools (prefer env HOPPER_ADMIN_TOKEN); /healthz stays open")
 	authFlag := flag.String("auth", "", "require user:pass from clients (prefer env HOPPER_AUTH: flags show up in ps)")
+	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
+	if *showVersion {
+		fmt.Println("hopper", version)
+		return
+	}
 
 	loadCfg := func() (*config.Config, error) {
 		if *cfgFile != "" {
