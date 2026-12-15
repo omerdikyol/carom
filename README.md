@@ -35,3 +35,11 @@ deny  *:25
 - `kill -HUP` rebuilds the pools and ACL from the file. New connections use the new setup, running tunnels finish on the old one. A config that fails validation is logged and the old one stays.
 - `SIGINT`/`SIGTERM` stops accepting, waits up to `drain_timeout` (default 15s) for tunnels to finish, then closes the rest.
 - Changing `listen` needs a restart.
+
+## Observability
+
+`-admin 127.0.0.1:9090` (or `"admin"` in the config) serves, without authentication, so keep it private:
+
+- `/metrics`: Prometheus text. Connections active/accepted/finished by result (`ok`, `denied`, `auth_failed`, `dial_failed`, `bad_request`), upstream dial-latency histogram, dial failures, bytes in each direction, and per-upstream `up`, in-flight and latency gauges. The registry is about 150 lines in `internal/metrics`, no client library.
+- `/pools`: JSON snapshot of every group: breaker state, reopen time, weight, in-flight, EWMA latency.
+- `/healthz`: 200 while at least one group has an upstream that isn't held back, 503 otherwise.
