@@ -27,3 +27,11 @@ deny  *:25
 ```
 
   Denied SOCKS5 requests get reply code 2, HTTP clients get 403. CIDR and `private` rules match literal IP targets only; a hostname is not resolved by the ACL.
+
+## Config, routing and reload
+
+`hopper -config hopper.json` (see `examples/hopper.json`) defines named **groups**, each with its own upstreams, strategy and breaker settings, and **routes** that send a destination (host glob, IP, CIDR or `private`) to a group; first match wins, everything else goes to `default_group`. Unknown fields are rejected, so a typo cannot silently fall back to a default.
+
+- `kill -HUP` rebuilds the pools and ACL from the file. New connections use the new setup, running tunnels finish on the old one. A config that fails validation is logged and the old one stays.
+- `SIGINT`/`SIGTERM` stops accepting, waits up to `drain_timeout` (default 15s) for tunnels to finish, then closes the rest.
+- Changing `listen` needs a restart.
