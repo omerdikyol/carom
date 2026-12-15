@@ -300,8 +300,9 @@ func (s *Server) handle(c net.Conn) {
 	var target string
 	var reply func(ok bool, err error)
 	var fwd *http.Request
+	var udp bool
 	if proto == "socks5" {
-		target, reply, err = socks5Accept(br, c, s.Auth)
+		target, reply, udp, err = socks5Accept(br, c, s.Auth)
 	} else {
 		target, reply, fwd, err = connectAccept(br, c, s.Auth)
 	}
@@ -316,6 +317,10 @@ func (s *Server) handle(c net.Conn) {
 	c.SetReadDeadline(time.Time{})
 	lim.n = -1
 	pol := s.loadPolicy()
+	if udp {
+		result = s.handleUDP(c, br, pol, reply)
+		return
+	}
 	h, p, err := acl.SplitHostPort(target)
 	if err != nil {
 		result = "bad_request"
@@ -553,14 +558,14 @@ func copyIdle(dst, srcConn net.Conn, src io.Reader, idle time.Duration, last *at
 	}
 }
 
-func socks5Accept(br *bufio.Reader, c net.Conn, auth *Credentials) (string, func(bool, error), error) {
+func socks5Accept(br *bufio.Reader, c net.Conn, auth *Credentials) (target string, reply func(bool, error), udp bool, err error) {
 	var h [2]byte
 	if _, err := io.ReadFull(br, h[:]); err != nil {
-		return "", nil, err
+		return "", nil, false, err
 	}
 	methods := make([]byte, h[1])
 	if _, err := io.ReadFull(br, methods); err != nil {
-		return "", nil, err
+		return "", nil, false, err
 	}
 	want := byte(0) // no authentication
 	if auth != nil {
@@ -573,59 +578,64 @@ func socks5Accept(br *bufio.Reader, c net.Conn, auth *Credentials) (string, func
 	if !offered {
 		c.Write([]byte{5, 0xff})
 		if auth != nil {
-			return "", nil, fmt.Errorf("socks5: client offered no credentials: %w", errAuth)
+			return "", nil, false, fmt.Errorf("socks5: client offered no credentials: %w", errAuth)
 		}
-		return "", nil, fmt.Errorf("socks5: client did not offer method %d", want)
+		return "", nil, false, fmt.Errorf("socks5: client did not offer method %d", want)
 	}
 	c.Write([]byte{5, want})
 	if auth != nil {
 		if err := socks5Login(br, c, auth); err != nil {
-			return "", nil, err
+			return "", nil, false, err
 		}
 	}
 	var r [4]byte
 	if _, err := io.ReadFull(br, r[:]); err != nil {
-		return "", nil, err
+		return "", nil, false, err
 	}
 	if r[0] != 5 || r[2] != 0 {
-		return "", nil, errors.New("socks5: malformed request")
+		return "", nil, false, errors.New("socks5: malformed request")
 	}
-	if r[1] != 1 {
+	if r[1] != 1 && r[1] != 3 { // CONNECT, UDP ASSOCIATE
 		c.Write([]byte{5, 7, 0, 1, 0, 0, 0, 0, 0, 0})
-		return "", nil, fmt.Errorf("socks5: command %d unsupported", r[1])
+		return "", nil, false, fmt.Errorf("socks5: command %d unsupported", r[1])
 	}
 	var host string
 	switch r[3] {
 	case 1, 4:
 		ip := make([]byte, map[byte]int{1: 4, 4: 16}[r[3]])
 		if _, err := io.ReadFull(br, ip); err != nil {
-			return "", nil, err
+			return "", nil, false, err
 		}
 		host = net.IP(ip).String()
 	case 3:
 		l, err := br.ReadByte()
 		if err != nil {
-			return "", nil, err
+			return "", nil, false, err
 		}
 		d := make([]byte, l)
 		if _, err := io.ReadFull(br, d); err != nil {
-			return "", nil, err
+			return "", nil, false, err
 		}
 		host = string(d)
 	default:
 		c.Write([]byte{5, 8, 0, 1, 0, 0, 0, 0, 0, 0})
-		return "", nil, errors.New("socks5: bad address type")
+		return "", nil, false, errors.New("socks5: bad address type")
 	}
 	var p [2]byte
 	if _, err := io.ReadFull(br, p[:]); err != nil {
-		return "", nil, err
+		return "", nil, false, err
 	}
 	port := int(p[0])<<8 | int(p[1])
+	if r[1] == 3 {
+		// UDP ASSOCIATE: the address is where the client will send datagrams
+		// from (often 0.0.0.0:0 = unknown); it is a hint, not a destination.
+		return "", func(ok bool, err error) { c.Write([]byte{5, 1, 0, 1, 0, 0, 0, 0, 0, 0}) }, true, nil
+	}
 	if port == 0 || !upstream.ValidHost(host) {
 		c.Write([]byte{5, 1, 0, 1, 0, 0, 0, 0, 0, 0})
-		return "", nil, fmt.Errorf("socks5: bad target %q:%d", host, port)
+		return "", nil, false, fmt.Errorf("socks5: bad target %q:%d", host, port)
 	}
-	target := net.JoinHostPort(host, strconv.Itoa(port))
+	target = net.JoinHostPort(host, strconv.Itoa(port))
 	return target, func(ok bool, err error) {
 		code := byte(0)
 		switch {
@@ -636,7 +646,7 @@ func socks5Accept(br *bufio.Reader, c net.Conn, auth *Credentials) (string, func
 			code = 5 // connection refused
 		}
 		c.Write([]byte{5, code, 0, 1, 0, 0, 0, 0, 0, 0})
-	}, nil
+	}, false, nil
 }
 
 func socks5Login(br *bufio.Reader, c net.Conn, auth *Credentials) error {
