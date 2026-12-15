@@ -154,6 +154,9 @@ func (p *Pool) Success(m *Member, d time.Duration) {
 func (p *Pool) Fail(m *Member) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if m.state == Open {
+		return // last-resort attempt on a held member: don't escalate the backoff
+	}
 	if m.state == Closed {
 		if m.fails++; m.fails < p.opt.Threshold {
 			return
