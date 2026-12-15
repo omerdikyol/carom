@@ -33,9 +33,17 @@
 
 **Hot reload swaps a pointer, not state.** `SIGHUP` builds a complete new `Router` (new pools, new probes) and an ACL, validates both, then swaps them atomically. New connections see the new setup; tunnels already running finish on the old pools, whose probes are stopped. A failed reload leaves the old setup untouched. Breaker state and EWMA latencies do not carry over, by design: a config change may have changed what the upstreams are.
 
+**One policy per connection.** The router and the ACL live in a single immutable `policy` swapped with one atomic store and loaded once per connection, so a reload cannot be seen half applied (new ACL with old routes). Everything an unauthenticated client can make the server buffer is capped: the SOCKS5 handshake is length-prefixed, and the HTTP request head is limited to 64 KiB before the cap is lifted for the tunnel.
+
+**Shutdown has two stages.** `Shutdown` first stops accepting and lets requests that are already past accept finish, including ones still dialling. Only when the drain deadline passes does it cancel in-flight dials and close every tracked connection. A request is never answered "200 / success" and then dropped: the upstream connection is registered before the reply is sent.
+
+**Idle means idle in both directions.** The two copy goroutines share a last-activity timestamp, so a long one-way download is not cut when the quiet direction hits its read deadline; when the tunnel really is idle, or a copy fails, both sockets are closed so neither goroutine lingers.
+
 **Validation before interpolation.** Anything from a client that ends up inside another protocol's bytes (a SOCKS5 domain name inside an `HTTP CONNECT` line to an upstream) goes through `upstream.ValidHost` first. The fuzz targets assert that no accepted target can contain a control byte or ambiguous delimiter; they found one real gap (`]` in a domain name) during development, kept as a regression seed in `testdata/`.
 
 **HTTP CONNECT replies are read byte by byte.** A buffered reader could swallow tunnel data the server sends immediately after the `200` (SSH and SMTP servers speak first).
+
+Hostnames whose last label is numeric (`2130706433`, `0x7f000001`, `127.1`) are rejected outright. Those are legacy `inet_aton` spellings of IPv4 addresses that libc resolvers and many proxies accept but IP/CIDR ACL rules, which only see canonical dotted quads, would never match.
 
 ## Concurrency model
 
@@ -46,6 +54,7 @@ One goroutine per client connection plus two copy goroutines per tunnel. Shared 
 - TCP `CONNECT` only: no UDP ASSOCIATE, no BIND, no plain-HTTP forwarding.
 - CIDR/`private` ACL rules match literal IPs only; hostnames are not resolved by the ACL.
 - Health is TCP-level probing plus real traffic; there is no application-level probe through the upstream.
+- While a member is half-open, other requests may still reach it as a last resort, and a failure there reopens it with a longer backoff. The single-trial rule limits who is *offered* the member, not who may fail it.
 - The `latency` strategy never re-explores a member once it has a bad average, apart from breaker recovery.
 - Admin endpoints and the listener have no TLS; the admin API has no authentication.
 - Limits (`limits`, `-max-conns`, …) and `listen` apply at startup, not on reload.

@@ -8,6 +8,7 @@ import (
 	"sort"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // Strategy orders the healthy members for one connection. The first element
@@ -95,8 +96,13 @@ type LeastConn struct{}
 
 func (LeastConn) Rank(ms []*Member, _ string) []*Member {
 	out := append([]*Member(nil), ms...)
-	load := func(m *Member) float64 { return float64(m.Active()) / float64(m.Up.Weight) }
-	sort.SliceStable(out, func(i, j int) bool { return load(out[i]) < load(out[j]) })
+	// snapshot first: the counters move while sorting, which would break the
+	// strict weak ordering sort relies on
+	load := make(map[*Member]float64, len(out))
+	for _, m := range out {
+		load[m] = float64(m.Active()) / float64(m.Up.Weight)
+	}
+	sort.SliceStable(out, func(i, j int) bool { return load[out[i]] < load[out[j]] })
 	return out
 }
 
@@ -108,7 +114,11 @@ type Latency struct{}
 
 func (Latency) Rank(ms []*Member, _ string) []*Member {
 	out := append([]*Member(nil), ms...)
-	sort.SliceStable(out, func(i, j int) bool { return out[i].Latency() < out[j].Latency() })
+	lat := make(map[*Member]time.Duration, len(out)) // snapshot, see LeastConn
+	for _, m := range out {
+		lat[m] = m.Latency()
+	}
+	sort.SliceStable(out, func(i, j int) bool { return lat[out[i]] < lat[out[j]] })
 	return out
 }
 

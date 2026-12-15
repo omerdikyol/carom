@@ -62,7 +62,7 @@ func writeUpstreamGauges(w http.ResponseWriter, pools map[string]*pool.Pool) {
 	lat.WriteString("# HELP hopper_upstream_latency_seconds Smoothed (EWMA) handshake latency.\n# TYPE hopper_upstream_latency_seconds gauge\n")
 	for _, n := range names {
 		for _, s := range pools[n].Snapshot() {
-			l := fmt.Sprintf(`{group=%q,upstream=%q}`, n, s.Upstream)
+			l := fmt.Sprintf(`{group="%s",upstream="%s"}`, metrics.EscapeLabel(n), metrics.EscapeLabel(s.Upstream))
 			up := 0
 			if s.State == "closed" {
 				up = 1
