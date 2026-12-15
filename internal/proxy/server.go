@@ -107,7 +107,7 @@ func (s *Server) Serve(ln net.Listener) error {
 			}
 			return err
 		}
-		if !s.track(c) {
+		if !s.trackConn(c) {
 			c.Close()
 			continue
 		}
@@ -116,9 +116,9 @@ func (s *Server) Serve(ln net.Listener) error {
 			s.Metrics.Rejected(reason)
 			s.Log.Printf("%s rejected: %s", c.RemoteAddr(), reason)
 			s.untrack(c)
+			s.wg.Done()
 			continue
 		}
-		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
 			defer s.release(key)
@@ -153,6 +153,23 @@ func (s *Server) release(key string) {
 		delete(s.perIP, key)
 	}
 	s.mu.Unlock()
+}
+
+// trackConn is track plus wg.Add in the same critical section that saw
+// closing == false, so Shutdown's wg.Wait can never miss a handler that is
+// about to start. The caller must call wg.Done when the connection ends.
+func (s *Server) trackConn(c net.Conn) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closing {
+		return false
+	}
+	if s.conns == nil {
+		s.conns = map[net.Conn]struct{}{}
+	}
+	s.conns[c] = struct{}{}
+	s.wg.Add(1)
+	return true
 }
 
 // track registers c so Shutdown can force-close it; false once shutting down.
