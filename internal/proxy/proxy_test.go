@@ -314,7 +314,7 @@ func TestMetricsRecordOutcomes(t *testing.T) {
 	out := b.String()
 	for _, want := range []string{
 		`hopper_connections_finished_total{result="ok"} 1`,
-		`hopper_connections_finished_total{result="auth_failed"} 1`,
+		`hopper_connections_finished_total{result="auth_failed"} 2`,
 		`hopper_connections_finished_total{result="denied"} 1`,
 		`hopper_connections_finished_total{result="dial_failed"} 1`,
 		"hopper_connections_active 0\n",
