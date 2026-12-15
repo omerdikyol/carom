@@ -67,3 +67,7 @@ make fuzz    # every parser fuzz target, FUZZ_TIME=15s each
 ### Probing through the upstream
 
 `probe_interval` alone checks that each proxy upstream's port accepts a TCP connection. Add `probe_target` (`-probe-target host:port`) and the probe performs the full SOCKS5 / HTTP CONNECT handshake through the upstream to that target, which also catches an upstream that accepts connections but is broken. A probe target that refuses is treated as the target's fault, not the upstream's.
+
+### Checking resolved addresses
+
+CIDR and `private` rules only see literal IPs. With `-acl-resolve` (or `"acl_resolve": true`) hopper resolves hostname targets itself and applies the ACL to every address they resolve to, denying if any one is denied. Direct upstreams then connect to the checked address instead of resolving the name a second time, which closes the DNS-rebinding gap. Proxy upstreams resolve the name on their own, so for them the check is advisory.

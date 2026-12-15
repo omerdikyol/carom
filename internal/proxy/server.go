@@ -14,6 +14,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,6 +29,14 @@ type Server struct {
 	Auth    *Credentials     // nil = open listener (keep it on loopback)
 	Metrics *metrics.Metrics // nil = no instrumentation
 	ACL     *acl.ACL         // nil = every destination allowed
+
+	// ResolveACL makes the proxy resolve hostname targets itself and apply the
+	// ACL to every address they resolve to (deny if any is denied). Direct
+	// upstreams then connect to the checked address instead of resolving the
+	// name again, closing the DNS-rebinding gap; proxy upstreams still resolve
+	// the name themselves, so the check is advisory for them.
+	ResolveACL bool
+	Resolver   Resolver // nil = net.DefaultResolver
 
 	// Limits; zero values mean "no limit" except DialBudget (default 30s).
 	IdleTimeout  time.Duration // close a tunnel after this long without data in either direction
@@ -48,6 +57,11 @@ type Server struct {
 	nconn   int
 	perIP   map[string]int
 	wg      sync.WaitGroup
+}
+
+// Resolver is the part of *net.Resolver the proxy needs; tests substitute a fake.
+type Resolver interface {
+	LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error)
 }
 
 // Router picks the pool that serves a destination host. It is consulted for
@@ -313,7 +327,21 @@ func (s *Server) handle(c net.Conn) {
 		reply(false, errDenied)
 		return
 	}
-	m, rc, err := s.dial(pol.poolFor(h, s.Pool), clientKey(c), target)
+	pinned := ""
+	if s.ResolveACL && net.ParseIP(h) == nil {
+		ip, rule, err := s.resolveAllowed(pol.rules(s.ACL), h, p)
+		if err != nil {
+			result = "denied"
+			if !errors.Is(err, errDenied) {
+				result = "dial_failed"
+			}
+			s.Log.Printf("%s -> %s refused: %v %s", c.RemoteAddr(), target, err, rule)
+			reply(false, err)
+			return
+		}
+		pinned = net.JoinHostPort(ip.String(), strconv.Itoa(p))
+	}
+	m, rc, err := s.dial(pol.poolFor(h, s.Pool), clientKey(c), target, pinned)
 	if err == nil && !s.trackUpstream(rc) { // checked before replying OK, so the client is never told yes and then dropped
 		rc.Close()
 		err = errShutdown
@@ -364,8 +392,30 @@ func clientKey(c net.Conn) string {
 	return c.RemoteAddr().String()
 }
 
+// resolveAllowed resolves host and applies the ACL to every address; it
+// returns the first address for pinning direct dials.
+func (s *Server) resolveAllowed(rules *acl.ACL, host string, port int) (netip.Addr, string, error) {
+	r := s.Resolver
+	if r == nil {
+		r = net.DefaultResolver
+	}
+	ctx, cancel := context.WithTimeout(s.forceContext(), 5*time.Second)
+	defer cancel()
+	ips, err := r.LookupNetIP(ctx, "ip", host)
+	if err != nil || len(ips) == 0 {
+		return netip.Addr{}, "", fmt.Errorf("resolve %s: %v", host, err)
+	}
+	for _, ip := range ips {
+		if ok, rule := rules.Allowed(ip.String(), port); !ok {
+			return netip.Addr{}, rule, fmt.Errorf("%w: %s resolves to %s", errDenied, host, ip)
+		}
+	}
+	return ips[0], "", nil
+}
+
 // dial tries each upstream once, in the pool's order, until one connects.
-func (s *Server) dial(pl *pool.Pool, key, target string) (*pool.Member, net.Conn, error) {
+// pinned, if set, is the already-checked ip:port that direct upstreams use.
+func (s *Server) dial(pl *pool.Pool, key, target, pinned string) (*pool.Member, net.Conn, error) {
 	var errs []string
 	budget := s.DialBudget
 	if budget <= 0 {
@@ -380,7 +430,11 @@ func (s *Server) dial(pl *pool.Pool, key, target string) (*pool.Member, net.Conn
 			break
 		}
 		start := time.Now()
-		rc, err := m.Up.Dial(ctx, target)
+		dst := target
+		if pinned != "" && m.Up.Scheme == "direct" {
+			dst = pinned
+		}
+		rc, err := m.Up.Dial(ctx, dst)
 		var te upstream.TargetError
 		if !errors.As(err, &te) {
 			s.Metrics.Dial(m.Up.Raw, time.Since(start), err)
