@@ -6,11 +6,16 @@ import (
 	"cmp"
 	"context"
 	"flag"
+	"github.com/omerdikyol/hopper/internal/admin"
+	"github.com/omerdikyol/hopper/internal/metrics"
+	"github.com/omerdikyol/hopper/internal/pool"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -29,6 +34,7 @@ func main() {
 	threshold := flag.Int("threshold", 1, "consecutive failures that open an upstream's breaker")
 	probe := flag.Duration("probe-interval", 0, "TCP-probe proxy upstreams this often (0 = passive health only)")
 	aclFile := flag.String("acl", "", "ACL rules file (see internal/acl); default allows everything")
+	adminAddr := flag.String("admin", "", "serve /metrics, /pools and /healthz here, e.g. 127.0.0.1:9090 (no auth: keep it private)")
 	authFlag := flag.String("auth", "", "require user:pass from clients (prefer env HOPPER_AUTH: flags show up in ps)")
 	flag.Parse()
 
@@ -43,7 +49,8 @@ func main() {
 		log.Fatal(err)
 	}
 
-	srv := &proxy.Server{Log: log.Default()}
+	m := metrics.New()
+	srv := &proxy.Server{Log: log.Default(), Metrics: m}
 	if cred := cmp.Or(*authFlag, os.Getenv("HOPPER_AUTH")); cred != "" {
 		user, pass, ok := strings.Cut(cred, ":")
 		if !ok {
@@ -52,7 +59,7 @@ func main() {
 		srv.Auth = proxy.NewCredentials(user, pass)
 	}
 
-	var router *config.Router
+	var router atomic.Pointer[config.Router]
 	apply := func(c *config.Config) error {
 		r, err := config.Build(c)
 		if err != nil {
@@ -65,10 +72,9 @@ func main() {
 		}
 		srv.SetACL(a)
 		srv.SetRouter(r)
-		if router != nil {
-			router.Close() // stop the old pools' probes; their connections finish on their own
+		if old := router.Swap(r); old != nil {
+			old.Close() // stop the old pools' probes; their connections finish on their own
 		}
-		router = r
 		return nil
 	}
 	if err := apply(cfg); err != nil {
@@ -84,6 +90,15 @@ func main() {
 		log.Fatal(err)
 	}
 	log.Printf("hopper listening on %s, %d group(s)", ln.Addr(), len(cfg.Groups))
+
+	if a := cmp.Or(*adminAddr, cfg.Admin); a != "" {
+		aln, err := net.Listen("tcp", a)
+		if err != nil {
+			log.Fatal(err)
+		}
+		log.Printf("admin on %s (/metrics /pools /healthz)", aln.Addr())
+		go http.Serve(aln, admin.Handler(m, func() map[string]*pool.Pool { return router.Load().Pools() }))
+	}
 
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM)
