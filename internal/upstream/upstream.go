@@ -21,11 +21,12 @@ type Upstream struct {
 	Scheme string // direct | socks5 | http
 	Addr   string
 	User   *url.Userinfo
+	Weight int // relative share for weighted strategies, from ?weight=N (default 1)
 }
 
 func Parse(s string) (*Upstream, error) {
 	if s == "direct" {
-		return &Upstream{Raw: s, Scheme: "direct"}, nil
+		return &Upstream{Raw: s, Scheme: "direct", Weight: 1}, nil
 	}
 	u, err := url.Parse(s)
 	if err != nil || u.Host == "" {
@@ -39,7 +40,16 @@ func Parse(s string) (*Upstream, error) {
 	if _, _, err := net.SplitHostPort(u.Host); err != nil {
 		return nil, fmt.Errorf("bad upstream %q: need host:port", s)
 	}
-	return &Upstream{Raw: u.Redacted(), Scheme: u.Scheme, Addr: u.Host, User: u.User}, nil
+	weight := 1
+	if w := u.Query().Get("weight"); w != "" {
+		n, err := strconv.Atoi(w)
+		if err != nil || n < 1 || n > 1000 {
+			return nil, fmt.Errorf("bad upstream %q: weight must be 1..1000", s)
+		}
+		weight = n
+	}
+	u.RawQuery = ""
+	return &Upstream{Raw: u.Redacted(), Scheme: u.Scheme, Addr: u.Host, User: u.User, Weight: weight}, nil
 }
 
 // TargetError marks a failure of the destination, not of the upstream: the hop

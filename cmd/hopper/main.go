@@ -18,7 +18,7 @@ func main() {
 	listen := flag.String("listen", "127.0.0.1:1080", "listen address (no auth: keep it on loopback)")
 	upFlag := flag.String("upstream", "direct", "comma-separated upstreams: direct, socks5://[u:p@]host:port, http://[u:p@]host:port")
 	file := flag.String("upstreams-file", "", "file with one upstream per line (# comments), added to -upstream")
-	random := flag.Bool("random", false, "pick upstreams randomly instead of round-robin")
+	strategy := flag.String("strategy", "roundrobin", "roundrobin | random | weighted | leastconn | latency | hash (sticky per client IP)")
 	cooldown := flag.Duration("cooldown", 30*time.Second, "how long a failing upstream is sidelined")
 	flag.Parse()
 
@@ -57,6 +57,10 @@ func main() {
 		log.Fatal(err)
 	}
 	log.Printf("hopper listening on %s, %d upstream(s)", ln.Addr(), len(ups))
-	s := &proxy.Server{Pool: pool.New(ups, *random, *cooldown), Log: log.Default()}
+	strat, err := pool.ParseStrategy(*strategy)
+	if err != nil {
+		log.Fatal(err)
+	}
+	s := &proxy.Server{Pool: pool.New(ups, strat, *cooldown), Log: log.Default()}
 	log.Fatal(s.Serve(ln))
 }

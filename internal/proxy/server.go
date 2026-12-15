@@ -54,40 +54,47 @@ func (s *Server) handle(c net.Conn) {
 		return
 	}
 	c.SetReadDeadline(time.Time{})
-	up, rc, err := s.dial(target)
+	m, rc, err := s.dial(clientKey(c), target)
 	reply(err == nil, err)
 	if err != nil {
 		s.Log.Printf("%s -> %s failed: %v", c.RemoteAddr(), target, err)
 		return
 	}
 	defer rc.Close()
-	s.Log.Printf("%s -> %s via %s", c.RemoteAddr(), target, up.Raw)
+	defer m.Acquire()()
+	s.Log.Printf("%s -> %s via %s", c.RemoteAddr(), target, m.Up.Raw)
 	relay(c, br, rc)
 }
 
-// dial tries each upstream once (healthy first) until one connects.
-func (s *Server) dial(target string) (*upstream.Upstream, net.Conn, error) {
+func clientKey(c net.Conn) string {
+	if h, _, err := net.SplitHostPort(c.RemoteAddr().String()); err == nil {
+		return h
+	}
+	return c.RemoteAddr().String()
+}
+
+// dial tries each upstream once, in the pool's order, until one connects.
+func (s *Server) dial(key, target string) (*pool.Member, net.Conn, error) {
 	var errs []string
-	for _, u := range s.Pool.Order() {
+	for _, m := range s.Pool.Order(key) {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		rc, err := u.Dial(ctx, target)
+		start := time.Now()
+		rc, err := m.Up.Dial(ctx, target)
 		cancel()
 		if err == nil {
-			s.Pool.OK(u)
-			return u, rc, nil
+			s.Pool.Success(m, time.Since(start))
+			return m, rc, nil
 		}
 		var te upstream.TargetError
 		if errors.As(err, &te) {
 			return nil, nil, err // destination problem: keep the hop healthy, don't retry others
 		}
-		s.Pool.Fail(u)
-		errs = append(errs, u.Raw+": "+err.Error())
+		s.Pool.Fail(m)
+		errs = append(errs, m.Up.Raw+": "+err.Error())
 	}
 	return nil, nil, errors.New(strings.Join(errs, "; "))
 }
 
-// relay has no idle timeout (a silent peer holds two goroutines until it closes).
-// Upgrade path: SetDeadline refreshed on each read.
 func relay(c net.Conn, br *bufio.Reader, rc net.Conn) {
 	var wg sync.WaitGroup
 	wg.Add(2)
