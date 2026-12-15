@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-func echoServer(t *testing.T) string {
+func echoServer(t testing.TB) string {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -32,11 +32,11 @@ func echoServer(t *testing.T) string {
 	return ln.Addr().String()
 }
 
-func startHopper(t *testing.T, pl *pool.Pool) string {
+func startHopper(t testing.TB, pl *pool.Pool) string {
 	return startServer(t, &Server{Pool: pl})
 }
 
-func startServer(t *testing.T, s *Server) string {
+func startServer(t testing.TB, s *Server) string {
 	s.Log = log.New(io.Discard, "", 0)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -47,7 +47,7 @@ func startServer(t *testing.T, s *Server) string {
 	return ln.Addr().String()
 }
 
-func mustUp(t *testing.T, s string) *upstream.Upstream {
+func mustUp(t testing.TB, s string) *upstream.Upstream {
 	u, err := upstream.Parse(s)
 	if err != nil {
 		t.Fatal(err)
@@ -55,7 +55,7 @@ func mustUp(t *testing.T, s string) *upstream.Upstream {
 	return u
 }
 
-func roundTrip(t *testing.T, c net.Conn) {
+func roundTrip(t testing.TB, c net.Conn) {
 	t.Helper()
 	c.SetDeadline(time.Now().Add(5 * time.Second))
 	if _, err := c.Write([]byte("ping")); err != nil {
@@ -162,7 +162,7 @@ func TestRejectsBadTargets(t *testing.T) {
 	}
 }
 
-func directPool(t *testing.T) *pool.Pool {
+func directPool(t testing.TB) *pool.Pool {
 	return pool.New([]*upstream.Upstream{mustUp(t, "direct")}, &pool.RoundRobin{}, pool.Options{})
 }
 
