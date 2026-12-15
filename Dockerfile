@@ -16,4 +16,7 @@ USER nonroot:nonroot
 
 EXPOSE 1080 9090
 
+# Binding a non-loopback address needs credentials (HOPPER_AUTH) or -allow-open;
+# hopper refuses to start as an open proxy otherwise.
 ENTRYPOINT ["/usr/local/bin/hopper"]
+CMD ["-listen", "0.0.0.0:1080"]
