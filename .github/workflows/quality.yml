@@ -11,30 +11,34 @@ permissions:
 jobs:
   staticcheck:
     runs-on: ubuntu-latest
-    env:
-      GOTOOLCHAIN: auto # the pinned tool needs a newer Go than go.mod; setup-go defaults to local
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: go.mod
       - name: Install staticcheck
+        env:
+          GOTOOLCHAIN: auto # the pinned tool needs a newer Go than go.mod; setup-go exports local
         run: go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
       - name: Run staticcheck
+        env:
+          GOTOOLCHAIN: auto
         run: '"$(go env GOPATH)/bin/staticcheck" ./...'
 
   govulncheck:
     runs-on: ubuntu-latest
-    env:
-      GOTOOLCHAIN: auto # the pinned tool needs a newer Go than go.mod; setup-go defaults to local
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: go.mod
       - name: Install govulncheck
+        env:
+          GOTOOLCHAIN: auto # the pinned tool needs a newer Go than go.mod; setup-go exports local
         run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
       - name: Run govulncheck
+        env:
+          GOTOOLCHAIN: auto
         run: '"$(go env GOPATH)/bin/govulncheck" ./...'
 
   coverage:
