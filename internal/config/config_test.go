@@ -62,6 +62,7 @@ func TestValidationErrors(t *testing.T) {
 		`{"groups":{"a":{"upstreams":["direct"]},"b":{"upstreams":["direct"]}}}`:           "default_group",
 		`{"default_group":"x","groups":{"a":{"upstreams":["direct"]}}}`:                    "not defined",
 		`{"groups":{"a":{"upstreams":["direct"]}},"routes":[{"match":"x","group":"zzz"}]}`: "not defined",
+		`{"limits":{"max_conns":-1},"groups":{"a":{"upstreams":["direct"]}}}`:              "negative",
 		`{"groups":{"a":{"upstreams":["direct"],"stratgey":"random"}}}`:                    "unknown field",
 		`{"groups":{"a":{"upstreams":["direct"],"cooldown":30}}}`:                          "duration",
 		`{"groups":{"a":{"upstreams":["direct"]}},"routes":[{"match":"a b","group":"a"}]}`: "bad destination",

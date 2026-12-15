@@ -41,8 +41,18 @@ type Config struct {
 	ACLFile      string           `json:"acl_file"`
 	DrainTimeout Duration         `json:"drain_timeout"`
 	DefaultGroup string           `json:"default_group"`
+	Limits       Limits           `json:"limits"`
 	Groups       map[string]Group `json:"groups"`
 	Routes       []Route          `json:"routes"`
+}
+
+// Limits protect the proxy itself. Zero means unlimited (dial_budget: 30s).
+// They are applied at startup; changing them needs a restart, not a reload.
+type Limits struct {
+	IdleTimeout  Duration `json:"idle_timeout"`
+	DialBudget   Duration `json:"dial_budget"`
+	MaxConns     int      `json:"max_conns"`
+	MaxPerClient int      `json:"max_conns_per_client"`
 }
 
 // Group is a pool of upstreams with its own strategy and health settings.
@@ -87,6 +97,9 @@ func Load(path string) (*Config, error) {
 func (c *Config) validate() error {
 	if len(c.Groups) == 0 {
 		return errors.New("need at least one group")
+	}
+	if l := c.Limits; l.MaxConns < 0 || l.MaxPerClient < 0 || l.IdleTimeout < 0 || l.DialBudget < 0 {
+		return errors.New("limits must not be negative")
 	}
 	names := make([]string, 0, len(c.Groups))
 	for name, g := range c.Groups {

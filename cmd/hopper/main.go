@@ -35,6 +35,10 @@ func main() {
 	probe := flag.Duration("probe-interval", 0, "TCP-probe proxy upstreams this often (0 = passive health only)")
 	aclFile := flag.String("acl", "", "ACL rules file (see internal/acl); default allows everything")
 	adminAddr := flag.String("admin", "", "serve /metrics, /pools and /healthz here, e.g. 127.0.0.1:9090 (no auth: keep it private)")
+	idle := flag.Duration("idle-timeout", 0, "close tunnels with no traffic for this long (0 = never)")
+	maxConns := flag.Int("max-conns", 0, "max concurrent client connections (0 = unlimited)")
+	maxPerClient := flag.Int("max-conns-per-client", 0, "max concurrent connections per client IP (0 = unlimited)")
+	dialBudget := flag.Duration("dial-budget", 0, "total time to find a working upstream per request (default 30s)")
 	authFlag := flag.String("auth", "", "require user:pass from clients (prefer env HOPPER_AUTH: flags show up in ps)")
 	flag.Parse()
 
@@ -58,6 +62,22 @@ func main() {
 		}
 		srv.Auth = proxy.NewCredentials(user, pass)
 	}
+
+	lim := cfg.Limits // config-file limits, overridden by flags that were given
+	if flagSet("idle-timeout") {
+		lim.IdleTimeout = config.Duration(*idle)
+	}
+	if flagSet("max-conns") {
+		lim.MaxConns = *maxConns
+	}
+	if flagSet("max-conns-per-client") {
+		lim.MaxPerClient = *maxPerClient
+	}
+	if flagSet("dial-budget") {
+		lim.DialBudget = config.Duration(*dialBudget)
+	}
+	srv.IdleTimeout, srv.DialBudget = time.Duration(lim.IdleTimeout), time.Duration(lim.DialBudget)
+	srv.MaxConns, srv.MaxPerClient = lim.MaxConns, lim.MaxPerClient
 
 	var router atomic.Pointer[config.Router]
 	apply := func(c *config.Config) error {
