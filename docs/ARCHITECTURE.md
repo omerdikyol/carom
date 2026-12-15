@@ -1,0 +1,51 @@
+# Architecture
+
+```
+            clients                                   hopper                                     upstreams
+  SOCKS5 / HTTP CONNECT ──► Server.Serve ──► admit (caps) ──► handshake parse ──► ACL ──► Router ──► Pool ──► Upstream.Dial ──► SOCKS5 hop
+                                                  │                 │                     │         │            │              HTTP CONNECT hop
+                                                  │           auth (RFC 1929 /            │      Strategy       direct
+                                                  │           Proxy-Authorization)   config.Router  + breaker
+                                                  └──────────────── metrics ◄──────────────┴─────────┴────────────┘
+                                                                         ▲
+                                                           admin: /metrics /pools /healthz
+```
+
+## Packages
+
+| Package | Responsibility |
+|---|---|
+| `cmd/hopper` | Flags, config loading, SIGHUP reload, signal-driven drain. Flag mode is turned into a one-group config so both modes share one code path. |
+| `internal/proxy` | Listener, protocol sniffing (first byte `0x05` = SOCKS5, anything else = HTTP), the two server-side handshakes, auth, ACL enforcement, relay, connection tracking, limits, graceful shutdown. |
+| `internal/upstream` | One hop: `direct`, SOCKS5 client (RFC 1928/1929) or HTTP CONNECT client. Classifies errors into *upstream* failures and *destination* failures (`TargetError`). |
+| `internal/pool` | Members, strategies, circuit breaker, active probes, snapshots. |
+| `internal/config` | Strict JSON schema, validation, building named groups and the destination router. |
+| `internal/acl` | Rule engine and the `Pattern` type shared with routing. |
+| `internal/metrics`, `internal/admin` | Prometheus text registry; the HTTP endpoints. |
+
+## Decisions worth knowing
+
+**Destination errors never penalise an upstream.** A refused port, an unreachable host (SOCKS5 reply 3–6) or an upstream's 502/503/504 means the hop worked and the target didn't. Treating those as upstream failures made one bad request open every breaker in the pool; the fix and its regression test are in `TestTargetFailureDoesNotSidelineUpstreams`.
+
+**Strategies rank, the pool decides health.** `Strategy.Rank` only orders the members the breaker lets through; failover candidates come from that same ranking, and held-back members are appended last so a fully-down pool still gets tried instead of failing instantly.
+
+**Circuit breaker.** closed → (threshold consecutive failures) → open for `cooldown · 2^trips` (capped) → half-open: exactly one connection is offered as the trial, success closes and resets the backoff, failure reopens with a longer one. A trial that was handed out but never dialled (a faster member answered) expires after 10 s so the member cannot be stuck half-open. Failures of a member that is already open (last-resort attempts) do not escalate the backoff.
+
+**Hot reload swaps a pointer, not state.** `SIGHUP` builds a complete new `Router` (new pools, new probes) and an ACL, validates both, then swaps them atomically. New connections see the new setup; tunnels already running finish on the old pools, whose probes are stopped. A failed reload leaves the old setup untouched. Breaker state and EWMA latencies do not carry over, by design: a config change may have changed what the upstreams are.
+
+**Validation before interpolation.** Anything from a client that ends up inside another protocol's bytes (a SOCKS5 domain name inside an `HTTP CONNECT` line to an upstream) goes through `upstream.ValidHost` first. The fuzz targets assert that no accepted target can contain a control byte or ambiguous delimiter; they found one real gap (`]` in a domain name) during development, kept as a regression seed in `testdata/`.
+
+**HTTP CONNECT replies are read byte by byte.** A buffered reader could swallow tunnel data the server sends immediately after the `200` (SSH and SMTP servers speak first).
+
+## Concurrency model
+
+One goroutine per client connection plus two copy goroutines per tunnel. Shared state is small: the pool's breaker state under one mutex, in-flight counts and EWMA as atomics, the router and ACL as atomic pointers, the connection set under the server mutex. Everything is run under `-race` in CI.
+
+## Known limits
+
+- TCP `CONNECT` only: no UDP ASSOCIATE, no BIND, no plain-HTTP forwarding.
+- CIDR/`private` ACL rules match literal IPs only; hostnames are not resolved by the ACL.
+- Health is TCP-level probing plus real traffic; there is no application-level probe through the upstream.
+- The `latency` strategy never re-explores a member once it has a bad average, apart from breaker recovery.
+- Admin endpoints and the listener have no TLS; the admin API has no authentication.
+- Limits (`limits`, `-max-conns`, …) and `listen` apply at startup, not on reload.
