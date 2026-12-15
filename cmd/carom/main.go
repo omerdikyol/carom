@@ -30,6 +30,14 @@ import (
 var version = "dev"
 
 func main() {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "doctor":
+			os.Exit(doctor(os.Args[2:], os.Stdout))
+		case "top":
+			os.Exit(top(os.Args[2:], os.Stdout))
+		}
+	}
 	cfgFile := flag.String("config", "", "JSON config file (groups, routes, ...); SIGHUP reloads it. Replaces the upstream flags below")
 	listen := flag.String("listen", "127.0.0.1:1080", "listen address (no auth by default: keep it on loopback)")
 	upFlag := flag.String("upstream", "direct", "comma-separated upstreams: direct, socks5://[u:p@]host:port, http://[u:p@]host:port; ?weight=N sets a weight")
