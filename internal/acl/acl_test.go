@@ -90,7 +90,7 @@ func TestParseErrors(t *testing.T) {
 
 func FuzzGlobMatch(f *testing.F) {
 	f.Add("*.a.com", "x.a.com")
-	f.Fuzz(func(t *testing.T, pat, s string) { globMatch(pat, s) }) // must not panic or hang
+	f.Fuzz(func(t *testing.T, pat, s string) { _ = globMatch(pat, s) }) // must not panic or hang
 }
 
 func TestRulesAreNormalizedLikeTargets(t *testing.T) {
