@@ -2,11 +2,13 @@ package proxy
 
 import (
 	"context"
+	"github.com/omerdikyol/hopper/internal/acl"
 	"github.com/omerdikyol/hopper/internal/pool"
 	"github.com/omerdikyol/hopper/internal/upstream"
 	"io"
 	"log"
 	"net"
+	"strings"
 	"testing"
 	"time"
 )
@@ -29,13 +31,17 @@ func echoServer(t *testing.T) string {
 	return ln.Addr().String()
 }
 
-func startHopper(t *testing.T, pool *pool.Pool) string {
+func startHopper(t *testing.T, pl *pool.Pool) string {
+	return startServer(t, &Server{Pool: pl})
+}
+
+func startServer(t *testing.T, s *Server) string {
+	s.Log = log.New(io.Discard, "", 0)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { ln.Close() })
-	s := &Server{Pool: pool, Log: log.New(io.Discard, "", 0)}
 	go s.Serve(ln)
 	return ln.Addr().String()
 }
@@ -153,4 +159,55 @@ func TestRejectsBadTargets(t *testing.T) {
 	if string(buf[9:12]) != "400" {
 		t.Fatalf("want 400, got %q", buf)
 	}
+}
+
+func directPool(t *testing.T) *pool.Pool {
+	return pool.New([]*upstream.Upstream{mustUp(t, "direct")}, &pool.RoundRobin{}, pool.Options{})
+}
+
+func TestListenerAuth(t *testing.T) {
+	echo := echoServer(t)
+	h := startServer(t, &Server{Pool: directPool(t), Auth: NewCredentials("alice", "s3cret")})
+	for _, scheme := range []string{"socks5", "http"} {
+		for _, bad := range []string{"", "alice:wrong", "bob:s3cret", "alice:"} {
+			up := scheme + "://" + h
+			if bad != "" {
+				up = scheme + "://" + bad + "@" + h
+			}
+			if c, err := mustUp(t, up).Dial(context.Background(), echo); err == nil {
+				c.Close()
+				t.Errorf("%s with creds %q must be rejected", scheme, bad)
+			}
+		}
+		c, err := mustUp(t, scheme+"://alice:s3cret@"+h).Dial(context.Background(), echo)
+		if err != nil {
+			t.Fatalf("%s with good creds: %v", scheme, err)
+		}
+		roundTrip(t, c)
+		c.Close()
+	}
+}
+
+func TestACLDeniesWithProperReplies(t *testing.T) {
+	echo := echoServer(t) // 127.0.0.1:port
+	a, err := acl.Parse(strings.NewReader("deny private\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := startServer(t, &Server{Pool: directPool(t), ACL: a})
+	if _, err := mustUp(t, "socks5://"+h).Dial(context.Background(), echo); err == nil || !strings.Contains(err.Error(), "reply code 2") {
+		t.Fatalf("socks5 want reply code 2 (not allowed), got %v", err)
+	}
+	if _, err := mustUp(t, "http://"+h).Dial(context.Background(), echo); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("http want 403, got %v", err)
+	}
+	// an allow-list in front lets the same target through
+	a2, _ := acl.Parse(strings.NewReader("allow 127.0.0.1\ndeny private\n"))
+	h2 := startServer(t, &Server{Pool: directPool(t), ACL: a2})
+	c, err := mustUp(t, "socks5://"+h2).Dial(context.Background(), echo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roundTrip(t, c)
+	c.Close()
 }

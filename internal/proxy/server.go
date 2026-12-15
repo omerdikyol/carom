@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/omerdikyol/hopper/internal/acl"
 	"github.com/omerdikyol/hopper/internal/pool"
 	"github.com/omerdikyol/hopper/internal/upstream"
 	"io"
@@ -22,7 +23,11 @@ import (
 type Server struct {
 	Pool *pool.Pool
 	Log  *log.Logger
+	Auth *Credentials // nil = open listener (keep it on loopback)
+	ACL  *acl.ACL     // nil = every destination allowed
 }
+
+var errDenied = errors.New("destination denied by ACL")
 
 func (s *Server) Serve(ln net.Listener) error {
 	for {
@@ -45,15 +50,23 @@ func (s *Server) handle(c net.Conn) {
 	var target string
 	var reply func(ok bool, err error)
 	if b[0] == 5 {
-		target, reply, err = socks5Accept(br, c)
+		target, reply, err = socks5Accept(br, c, s.Auth)
 	} else {
-		target, reply, err = connectAccept(br, c)
+		target, reply, err = connectAccept(br, c, s.Auth)
 	}
 	if err != nil {
 		s.Log.Printf("handshake from %s: %v", c.RemoteAddr(), err)
 		return
 	}
 	c.SetReadDeadline(time.Time{})
+	if h, p, err := acl.SplitHostPort(target); err != nil {
+		reply(false, err)
+		return
+	} else if ok, rule := s.ACL.Allowed(h, p); !ok {
+		s.Log.Printf("%s -> %s denied by %q", c.RemoteAddr(), target, rule)
+		reply(false, errDenied)
+		return
+	}
 	m, rc, err := s.dial(clientKey(c), target)
 	reply(err == nil, err)
 	if err != nil {
@@ -112,7 +125,7 @@ func relay(c net.Conn, br *bufio.Reader, rc net.Conn) {
 	wg.Wait()
 }
 
-func socks5Accept(br *bufio.Reader, c net.Conn) (string, func(bool, error), error) {
+func socks5Accept(br *bufio.Reader, c net.Conn, auth *Credentials) (string, func(bool, error), error) {
 	var h [2]byte
 	if _, err := io.ReadFull(br, h[:]); err != nil {
 		return "", nil, err
@@ -121,15 +134,24 @@ func socks5Accept(br *bufio.Reader, c net.Conn) (string, func(bool, error), erro
 	if _, err := io.ReadFull(br, methods); err != nil {
 		return "", nil, err
 	}
-	noAuth := false
+	want := byte(0) // no authentication
+	if auth != nil {
+		want = 2 // username/password, RFC 1929
+	}
+	offered := false
 	for _, m := range methods {
-		noAuth = noAuth || m == 0
+		offered = offered || m == want
 	}
-	if !noAuth {
+	if !offered {
 		c.Write([]byte{5, 0xff})
-		return "", nil, errors.New("socks5: no-auth not offered")
+		return "", nil, fmt.Errorf("socks5: client did not offer method %d", want)
 	}
-	c.Write([]byte{5, 0})
+	c.Write([]byte{5, want})
+	if auth != nil {
+		if err := socks5Login(br, c, auth); err != nil {
+			return "", nil, err
+		}
+	}
 	var r [4]byte
 	if _, err := io.ReadFull(br, r[:]); err != nil {
 		return "", nil, err
@@ -173,16 +195,50 @@ func socks5Accept(br *bufio.Reader, c net.Conn) (string, func(bool, error), erro
 		return "", nil, fmt.Errorf("socks5: bad target %q:%d", host, port)
 	}
 	target := net.JoinHostPort(host, strconv.Itoa(port))
-	return target, func(ok bool, _ error) {
+	return target, func(ok bool, err error) {
 		code := byte(0)
-		if !ok {
+		switch {
+		case ok:
+		case errors.Is(err, errDenied):
+			code = 2 // connection not allowed by ruleset
+		default:
 			code = 5 // connection refused
 		}
 		c.Write([]byte{5, code, 0, 1, 0, 0, 0, 0, 0, 0})
 	}, nil
 }
 
-func connectAccept(br *bufio.Reader, c net.Conn) (string, func(bool, error), error) {
+func socks5Login(br *bufio.Reader, c net.Conn, auth *Credentials) error {
+	ver, err := br.ReadByte()
+	if err != nil || ver != 1 {
+		return errors.New("socks5: bad auth version")
+	}
+	read := func() (string, error) {
+		n, err := br.ReadByte()
+		if err != nil {
+			return "", err
+		}
+		b := make([]byte, n)
+		_, err = io.ReadFull(br, b)
+		return string(b), err
+	}
+	user, err := read()
+	if err != nil {
+		return err
+	}
+	pass, err := read()
+	if err != nil {
+		return err
+	}
+	if !auth.Check(user, pass) {
+		c.Write([]byte{1, 1})
+		return errors.New("socks5: bad credentials")
+	}
+	_, err = c.Write([]byte{1, 0})
+	return err
+}
+
+func connectAccept(br *bufio.Reader, c net.Conn, auth *Credentials) (string, func(bool, error), error) {
 	req, err := http.ReadRequest(br)
 	if err != nil {
 		return "", nil, err
@@ -191,15 +247,21 @@ func connectAccept(br *bufio.Reader, c net.Conn) (string, func(bool, error), err
 		io.WriteString(c, "HTTP/1.1 405 Method Not Allowed\r\nAllow: CONNECT\r\nContent-Length: 0\r\n\r\n")
 		return "", nil, fmt.Errorf("http: %s not supported, only CONNECT", req.Method)
 	}
+	if auth != nil && !auth.checkBasic(req.Header.Get("Proxy-Authorization")) {
+		io.WriteString(c, "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"hopper\"\r\nContent-Length: 0\r\n\r\n")
+		return "", nil, errors.New("http: proxy authentication failed")
+	}
 	h, ps, err := net.SplitHostPort(req.RequestURI) // authority-form only: host:port
 	port, perr := strconv.ParseUint(ps, 10, 16)
 	if err != nil || perr != nil || port == 0 || !upstream.ValidHost(h) {
 		io.WriteString(c, "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
 		return "", nil, fmt.Errorf("http: bad CONNECT target %q", req.RequestURI)
 	}
-	return net.JoinHostPort(h, ps), func(ok bool, _ error) {
+	return net.JoinHostPort(h, ps), func(ok bool, err error) {
 		if ok {
 			io.WriteString(c, "HTTP/1.1 200 Connection Established\r\n\r\n")
+		} else if errors.Is(err, errDenied) {
+			io.WriteString(c, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
 		} else {
 			io.WriteString(c, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
 		}
