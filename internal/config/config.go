@@ -193,3 +193,12 @@ func (r *Router) Pools() map[string]*pool.Pool { return r.pools }
 
 // Close stops background probes. Connections already relayed are unaffected.
 func (r *Router) Close() { r.cancel() }
+
+// FromGroup wraps a single group in a validated Config (used by the CLI flags).
+func FromGroup(name string, g Group) (*Config, error) {
+	c := &Config{Groups: map[string]Group{name: g}}
+	if err := c.validate(); err != nil {
+		return nil, fmt.Errorf("config: %w", err)
+	}
+	return c, nil
+}

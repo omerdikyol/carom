@@ -1,0 +1,24 @@
+{
+  "listen": "127.0.0.1:1080",
+  "acl_file": "examples/acl.txt",
+  "drain_timeout": "20s",
+  "default_group": "general",
+  "groups": {
+    "general": {
+      "upstreams": ["socks5://user:pw@10.0.0.1:1080?weight=3", "http://10.0.0.2:3128", "direct"],
+      "strategy": "weighted",
+      "cooldown": "30s",
+      "threshold": 2,
+      "probe_interval": "10s"
+    },
+    "eu": {
+      "upstreams": ["socks5://eu1.example.net:1080", "socks5://eu2.example.net:1080"],
+      "strategy": "latency"
+    },
+    "lan": { "upstreams": ["direct"] }
+  },
+  "routes": [
+    { "match": "*.eu.example.com", "group": "eu" },
+    { "match": "private", "group": "lan" }
+  ]
+}

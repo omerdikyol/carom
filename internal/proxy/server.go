@@ -28,6 +28,7 @@ type Server struct {
 	ACL  *acl.ACL     // nil = every destination allowed
 
 	router atomic.Pointer[routerBox]
+	rules  atomic.Pointer[acl.ACL]
 
 	mu      sync.Mutex
 	closing bool
@@ -45,6 +46,21 @@ type routerBox struct{ Router }
 
 // SetRouter installs (or replaces) the router; safe to call while serving.
 func (s *Server) SetRouter(r Router) { s.router.Store(&routerBox{r}) }
+
+// SetACL replaces the ACL while serving (nil allows everything).
+func (s *Server) SetACL(a *acl.ACL) {
+	if a == nil {
+		a = &acl.ACL{}
+	}
+	s.rules.Store(a)
+}
+
+func (s *Server) acl() *acl.ACL {
+	if a := s.rules.Load(); a != nil {
+		return a
+	}
+	return s.ACL
+}
 
 func (s *Server) poolFor(host string) *pool.Pool {
 	if b := s.router.Load(); b != nil {
@@ -160,7 +176,7 @@ func (s *Server) handle(c net.Conn) {
 	if h, p, err := acl.SplitHostPort(target); err != nil {
 		reply(false, err)
 		return
-	} else if ok, rule := s.ACL.Allowed(h, p); !ok {
+	} else if ok, rule := s.acl().Allowed(h, p); !ok {
 		s.Log.Printf("%s -> %s denied by %q", c.RemoteAddr(), target, rule)
 		reply(false, errDenied)
 		return
