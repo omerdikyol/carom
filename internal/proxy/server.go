@@ -372,6 +372,9 @@ func socks5Accept(br *bufio.Reader, c net.Conn, auth *Credentials) (string, func
 	}
 	if !offered {
 		c.Write([]byte{5, 0xff})
+		if auth != nil {
+			return "", nil, fmt.Errorf("socks5: client offered no credentials: %w", errAuth)
+		}
 		return "", nil, fmt.Errorf("socks5: client did not offer method %d", want)
 	}
 	c.Write([]byte{5, want})
