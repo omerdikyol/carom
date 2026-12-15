@@ -14,3 +14,16 @@ curl -x http://127.0.0.1:1080 https://example.com
 - Health: each upstream has a circuit breaker. `-threshold` consecutive failures open it for `-cooldown` (default 30s), doubling per consecutive failure up to 10m. After that one trial connection is let through (half-open): success closes it, failure reopens it. `-probe-interval` adds active TCP probes so dead hops open before traffic finds them and recovered ones are retried right away. A destination that is down never counts against an upstream.
 - Limits: TCP CONNECT only (no UDP ASSOCIATE/BIND, no plain-HTTP forwarding, no idle timeout on tunnels); the listener has no auth, so keep it on loopback; health is passive, no probing.
 - Test: `go test -race ./...` (end-to-end: direct, 3-hop chain, failover, rotation).
+
+## Access control
+
+- `-auth user:pass` (or env `HOPPER_AUTH`) makes clients authenticate: SOCKS5 username/password (RFC 1929) and HTTP `Proxy-Authorization: Basic`. Credentials are compared as SHA-256 digests in constant time.
+- `-acl rules.txt` restricts destinations. First match wins, default allow:
+
+```
+deny  private             # loopback, RFC 1918, link-local, ULA, CGNAT
+allow *.example.com 443
+deny  *:25
+```
+
+  Denied SOCKS5 requests get reply code 2, HTTP clients get 403. CIDR and `private` rules match literal IP targets only; a hostname is not resolved by the ACL.
