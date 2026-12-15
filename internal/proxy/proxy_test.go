@@ -301,6 +301,7 @@ func TestMetricsRecordOutcomes(t *testing.T) {
 	}
 	dial("socks5://u:p@"+h, echo)           // ok, with bytes
 	dial("socks5://u:wrong@"+h, echo)       // auth_failed
+	dial("socks5://"+h, echo)               // no credentials offered: also auth_failed
 	dial("http://u:p@"+h, "203.0.113.9:80") // denied
 	dial("socks5://u:p@"+h, "127.0.0.1:1")  // dial_failed (closed port)
 	var b strings.Builder
