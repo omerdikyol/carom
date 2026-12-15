@@ -1,4 +1,4 @@
-# hopper
+# carom
 
 A SOCKS5 and HTTP CONNECT proxy in Go that routes each connection through pools of upstream proxies. Standard library only, about 6k lines including tests.
 
@@ -13,7 +13,7 @@ A SOCKS5 and HTTP CONNECT proxy in Go that routes each connection through pools 
 Design notes and the known limits are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ```
-go build -o bin/hopper ./cmd/hopper && bin/hopper -listen 127.0.0.1:1080 \
+go build -o bin/carom ./cmd/carom && bin/carom -listen 127.0.0.1:1080 \
   -upstream 'socks5://user:pw@10.0.0.1:1080,http://10.0.0.2:3128,direct'
 curl -x socks5h://127.0.0.1:1080 https://example.com
 curl -x http://127.0.0.1:1080 https://example.com
@@ -27,9 +27,9 @@ curl -x http://127.0.0.1:1080 https://example.com
 
 ## Access control
 
-hopper refuses to start on a non-loopback address without `-auth`, because that is an open proxy; `-allow-open` overrides it deliberately. Docker: `docker run -p 1080:1080 -e HOPPER_AUTH=user:pass hopper`.
+carom refuses to start on a non-loopback address without `-auth`, because that is an open proxy; `-allow-open` overrides it deliberately. Docker: `docker run -p 1080:1080 -e CAROM_AUTH=user:pass carom`.
 
-- `-auth user:pass` (or env `HOPPER_AUTH`) makes clients authenticate: SOCKS5 username/password (RFC 1929) and HTTP `Proxy-Authorization: Basic`. Credentials are compared as SHA-256 digests in constant time.
+- `-auth user:pass` (or env `CAROM_AUTH`) makes clients authenticate: SOCKS5 username/password (RFC 1929) and HTTP `Proxy-Authorization: Basic`. Credentials are compared as SHA-256 digests in constant time.
 - `-acl rules.txt` restricts destinations. First match wins, default allow:
 
 ```
@@ -42,7 +42,7 @@ deny  *:25
 
 ## Config, routing and reload
 
-`hopper -config hopper.json` (see `examples/hopper.json`) defines named **groups**, each with its own upstreams, strategy and breaker settings, and **routes** that send a destination (host glob, IP, CIDR or `private`) to a group; first match wins, everything else goes to `default_group`. Unknown fields are rejected, so a typo cannot silently fall back to a default.
+`carom -config carom.json` (see `examples/carom.json`) defines named **groups**, each with its own upstreams, strategy and breaker settings, and **routes** that send a destination (host glob, IP, CIDR or `private`) to a group; first match wins, everything else goes to `default_group`. Unknown fields are rejected, so a typo cannot silently fall back to a default.
 
 - `kill -HUP` rebuilds the pools and ACL from the file. New connections use the new setup, running tunnels finish on the old one. A config that fails validation is logged and the old one stays.
 - `SIGINT`/`SIGTERM` stops accepting, waits up to `drain_timeout` (default 15s) for tunnels to finish, then closes the rest.
@@ -58,7 +58,7 @@ deny  *:25
 
 ## Limits
 
-`limits` in the config (or `-idle-timeout`, `-max-conns`, `-max-conns-per-client`, `-dial-budget`) protect the proxy itself: tunnels with no traffic in either direction are closed after the idle timeout (so a silent peer can't hold goroutines and sockets forever), new connections over the global or per-client cap are closed immediately and counted in `hopper_connections_finished_total{result="rejected_*"}`, and one dial budget (default 30s) covers the whole walk through the pool for a request, so a pool of blackholed upstreams can't hold a client for N times the per-hop timeout. Applied at startup, not on reload.
+`limits` in the config (or `-idle-timeout`, `-max-conns`, `-max-conns-per-client`, `-dial-budget`) protect the proxy itself: tunnels with no traffic in either direction are closed after the idle timeout (so a silent peer can't hold goroutines and sockets forever), new connections over the global or per-client cap are closed immediately and counted in `carom_connections_finished_total{result="rejected_*"}`, and one dial budget (default 30s) covers the whole walk through the pool for a request, so a pool of blackholed upstreams can't hold a client for N times the per-hop timeout. Applied at startup, not on reload.
 
 ## Development
 
@@ -75,13 +75,13 @@ make loadtest # load + chaos report on loopback; see docs/BENCHMARKS.md
 
 ### Checking resolved addresses
 
-CIDR and `private` rules only see literal IPs. With `-acl-resolve` (or `"acl_resolve": true`) hopper resolves hostname targets itself and applies the ACL to every address they resolve to, denying if any one is denied. Direct upstreams then connect to the checked address instead of resolving the name a second time, which closes the DNS-rebinding gap. Proxy upstreams resolve the name on their own, so for them the check is advisory.
+CIDR and `private` rules only see literal IPs. With `-acl-resolve` (or `"acl_resolve": true`) carom resolves hostname targets itself and applies the ACL to every address they resolve to, denying if any one is denied. Direct upstreams then connect to the checked address instead of resolving the name a second time, which closes the DNS-rebinding gap. Proxy upstreams resolve the name on their own, so for them the check is advisory.
 
 ## TLS
 
 - `-tls-cert`/`-tls-key` (or `"tls": {"cert", "key"}`) serve the proxy listener and the admin listener over TLS, so credentials in `Proxy-Authorization` or SOCKS5 login are not sent in clear. Clients use an HTTPS proxy (`curl -x https://...`) or SOCKS5 inside TLS. `SIGHUP` re-reads the pair, so renewals need no restart.
 - `https://host:port?ca=/path/ca.pem` is an upstream that is reached over TLS (CONNECT inside), verified against the system roots or the given CA.
-- `-admin-token` (or env `HOPPER_ADMIN_TOKEN`) requires `Authorization: Bearer <token>` on `/metrics` and `/pools`; `/healthz` stays open for load balancers.
+- `-admin-token` (or env `CAROM_ADMIN_TOKEN`) requires `Authorization: Bearer <token>` on `/metrics` and `/pools`; `/healthz` stays open for load balancers.
 
 ## UDP
 

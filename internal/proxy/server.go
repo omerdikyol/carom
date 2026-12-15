@@ -6,10 +6,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/omerdikyol/hopper/internal/acl"
-	"github.com/omerdikyol/hopper/internal/metrics"
-	"github.com/omerdikyol/hopper/internal/pool"
-	"github.com/omerdikyol/hopper/internal/upstream"
+	"github.com/omerdikyol/carom/internal/acl"
+	"github.com/omerdikyol/carom/internal/metrics"
+	"github.com/omerdikyol/carom/internal/pool"
+	"github.com/omerdikyol/carom/internal/upstream"
 	"io"
 	"log"
 	"net"
@@ -689,7 +689,7 @@ func connectAccept(br *bufio.Reader, c net.Conn, auth *Credentials) (target stri
 		return "", nil, nil, err
 	}
 	if auth != nil && !auth.checkBasic(req.Header.Get("Proxy-Authorization")) {
-		io.WriteString(c, "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"hopper\"\r\nContent-Length: 0\r\n\r\n")
+		io.WriteString(c, "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"carom\"\r\nContent-Length: 0\r\n\r\n")
 		return "", nil, nil, fmt.Errorf("http: %w", errAuth)
 	}
 	bad := func(format string, a ...any) (string, func(bool, error), *http.Request, error) {

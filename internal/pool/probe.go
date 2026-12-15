@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/omerdikyol/hopper/internal/upstream"
+	"github.com/omerdikyol/carom/internal/upstream"
 )
 
 // Probe runs until ctx ends. Every interval it checks each proxy upstream

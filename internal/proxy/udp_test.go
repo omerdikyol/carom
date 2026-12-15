@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/omerdikyol/hopper/internal/acl"
+	"github.com/omerdikyol/carom/internal/acl"
 )
 
 func udpEcho(t *testing.T) *net.UDPAddr {

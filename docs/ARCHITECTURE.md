@@ -1,7 +1,7 @@
 # Architecture
 
 ```
-            clients                                   hopper                                     upstreams
+            clients                                   carom                                     upstreams
   SOCKS5 / HTTP CONNECT ──► Server.Serve ──► admit (caps) ──► handshake parse ──► ACL ──► Router ──► Pool ──► Upstream.Dial ──► SOCKS5 hop
                                                   │                 │                     │         │            │              HTTP CONNECT hop
                                                   │           auth (RFC 1929 /            │      Strategy       direct
@@ -15,7 +15,7 @@
 
 | Package | Responsibility |
 |---|---|
-| `cmd/hopper` | Flags, config loading, SIGHUP reload, signal-driven drain. Flag mode is turned into a one-group config so both modes share one code path. |
+| `cmd/carom` | Flags, config loading, SIGHUP reload, signal-driven drain. Flag mode is turned into a one-group config so both modes share one code path. |
 | `internal/proxy` | (`udp.go`: UDP ASSOCIATE.) Listener, protocol sniffing (first byte `0x05` = SOCKS5, anything else = HTTP), the two server-side handshakes, auth, ACL enforcement, relay, connection tracking, limits, graceful shutdown. |
 | `internal/upstream` | One hop: `direct`, SOCKS5 client (RFC 1928/1929) or HTTP CONNECT client. Classifies errors into *upstream* failures and *destination* failures (`TargetError`). |
 | `internal/pool` | Members, strategies, circuit breaker, active probes, snapshots. |

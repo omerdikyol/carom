@@ -1,4 +1,4 @@
-// Package config loads hopper's JSON configuration and builds the routing
+// Package config loads carom's JSON configuration and builds the routing
 // table (named upstream groups plus destination-based routes) from it.
 package config
 
@@ -14,9 +14,9 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/omerdikyol/hopper/internal/acl"
-	"github.com/omerdikyol/hopper/internal/pool"
-	"github.com/omerdikyol/hopper/internal/upstream"
+	"github.com/omerdikyol/carom/internal/acl"
+	"github.com/omerdikyol/carom/internal/pool"
+	"github.com/omerdikyol/carom/internal/upstream"
 )
 
 // Duration is a time.Duration that reads as "30s" / "5m" in JSON.

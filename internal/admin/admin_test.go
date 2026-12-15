@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/omerdikyol/hopper/internal/metrics"
-	"github.com/omerdikyol/hopper/internal/pool"
-	"github.com/omerdikyol/hopper/internal/upstream"
+	"github.com/omerdikyol/carom/internal/metrics"
+	"github.com/omerdikyol/carom/internal/pool"
+	"github.com/omerdikyol/carom/internal/upstream"
 )
 
 func testPool(t *testing.T) *pool.Pool {
@@ -39,8 +39,8 @@ func TestEndpoints(t *testing.T) {
 	h := Handler(metrics.New(), func() map[string]*pool.Pool { return map[string]*pool.Pool{"main": p} }, "")
 
 	code, body := get(t, h, "/metrics")
-	if code != 200 || !strings.Contains(body, `hopper_upstream_up{group="main",upstream="socks5://a:1"} 1`) ||
-		!strings.Contains(body, `hopper_upstream_up{group="main",upstream="http://b:2"} 0`) {
+	if code != 200 || !strings.Contains(body, `carom_upstream_up{group="main",upstream="socks5://a:1"} 1`) ||
+		!strings.Contains(body, `carom_upstream_up{group="main",upstream="http://b:2"} 0`) {
 		t.Fatalf("metrics: %d\n%s", code, body)
 	}
 

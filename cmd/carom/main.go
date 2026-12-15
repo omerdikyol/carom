@@ -1,4 +1,4 @@
-// hopper: SOCKS5 + HTTP CONNECT proxy that routes over pools of upstreams.
+// carom: SOCKS5 + HTTP CONNECT proxy that routes over pools of upstreams.
 package main
 
 import (
@@ -8,9 +8,9 @@ import (
 	"crypto/tls"
 	"flag"
 	"fmt"
-	"github.com/omerdikyol/hopper/internal/admin"
-	"github.com/omerdikyol/hopper/internal/metrics"
-	"github.com/omerdikyol/hopper/internal/pool"
+	"github.com/omerdikyol/carom/internal/admin"
+	"github.com/omerdikyol/carom/internal/metrics"
+	"github.com/omerdikyol/carom/internal/pool"
 	"log"
 	"net"
 	"net/http"
@@ -21,9 +21,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/omerdikyol/hopper/internal/acl"
-	"github.com/omerdikyol/hopper/internal/config"
-	"github.com/omerdikyol/hopper/internal/proxy"
+	"github.com/omerdikyol/carom/internal/acl"
+	"github.com/omerdikyol/carom/internal/config"
+	"github.com/omerdikyol/carom/internal/proxy"
 )
 
 // version is set at release time: -ldflags "-X main.version=1.2.3".
@@ -48,13 +48,13 @@ func main() {
 	aclResolve := flag.Bool("acl-resolve", false, "resolve hostname targets and apply the ACL to the addresses; direct upstreams connect to the checked address")
 	tlsCert := flag.String("tls-cert", "", "serve the proxy and admin listeners over TLS with this certificate (re-read on SIGHUP)")
 	tlsKey := flag.String("tls-key", "", "private key for -tls-cert")
-	adminToken := flag.String("admin-token", "", "require this bearer token on /metrics and /pools (prefer env HOPPER_ADMIN_TOKEN); /healthz stays open")
+	adminToken := flag.String("admin-token", "", "require this bearer token on /metrics and /pools (prefer env CAROM_ADMIN_TOKEN); /healthz stays open")
 	allowOpen := flag.Bool("allow-open", false, "allow listening on a non-loopback address without -auth (an open proxy: anyone who can reach the port can use it)")
-	authFlag := flag.String("auth", "", "require user:pass from clients (prefer env HOPPER_AUTH: flags show up in ps)")
+	authFlag := flag.String("auth", "", "require user:pass from clients (prefer env CAROM_AUTH: flags show up in ps)")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
 	if *showVersion {
-		fmt.Println("hopper", version)
+		fmt.Println("carom", version)
 		return
 	}
 
@@ -71,7 +71,7 @@ func main() {
 
 	m := metrics.New()
 	srv := &proxy.Server{Log: log.Default(), Metrics: m}
-	if cred := cmp.Or(*authFlag, os.Getenv("HOPPER_AUTH")); cred != "" {
+	if cred := cmp.Or(*authFlag, os.Getenv("CAROM_AUTH")); cred != "" {
 		user, pass, ok := strings.Cut(cred, ":")
 		if !ok {
 			log.Fatal("auth must be user:pass")
@@ -126,7 +126,7 @@ func main() {
 		log.Fatal(err)
 	}
 	if srv.Auth == nil && !*allowOpen && !isLoopback(ln.Addr()) {
-		log.Fatalf("refusing to listen on %s without authentication: that is an open proxy. Set -auth user:pass (or HOPPER_AUTH), listen on 127.0.0.1, or pass -allow-open if you really mean it", ln.Addr())
+		log.Fatalf("refusing to listen on %s without authentication: that is an open proxy. Set -auth user:pass (or CAROM_AUTH), listen on 127.0.0.1, or pass -allow-open if you really mean it", ln.Addr())
 	}
 	var certs *certStore
 	if cert, key := cmp.Or(*tlsCert, cfg.TLS.Cert), cmp.Or(*tlsKey, cfg.TLS.Key); cert != "" || key != "" {
@@ -139,7 +139,7 @@ func main() {
 		}
 		ln = tls.NewListener(ln, certs.config())
 	}
-	log.Printf("hopper listening on %s, %d group(s)", ln.Addr(), len(cfg.Groups))
+	log.Printf("carom listening on %s, %d group(s)", ln.Addr(), len(cfg.Groups))
 
 	if a := cmp.Or(*adminAddr, cfg.Admin); a != "" {
 		aln, err := net.Listen("tcp", a)
@@ -151,7 +151,7 @@ func main() {
 			aln = tls.NewListener(aln, certs.config())
 		}
 		go http.Serve(aln, admin.Handler(m, func() map[string]*pool.Pool { return router.Load().Pools() },
-			cmp.Or(*adminToken, os.Getenv("HOPPER_ADMIN_TOKEN"))))
+			cmp.Or(*adminToken, os.Getenv("CAROM_ADMIN_TOKEN"))))
 	}
 
 	sig := make(chan os.Signal, 1)

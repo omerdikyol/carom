@@ -1,5 +1,5 @@
 // Package metrics is a small, dependency-free metrics registry that renders
-// the Prometheus text exposition format. It covers exactly what hopper
+// the Prometheus text exposition format. It covers exactly what carom
 // needs: counters, labelled counters, a gauge and labelled histograms.
 package metrics
 
@@ -35,7 +35,7 @@ func (h *hist) observe(v float64) {
 	}
 }
 
-// Metrics holds every series hopper exports. All methods are safe for
+// Metrics holds every series carom exports. All methods are safe for
 // concurrent use and are no-ops on a nil receiver, so callers need no checks.
 type Metrics struct {
 	active atomic.Int64
@@ -134,35 +134,35 @@ func (m *Metrics) WriteTo(w io.Writer) (int64, error) {
 	}
 	var b strings.Builder
 	m.mu.Lock()
-	b.WriteString("# HELP hopper_connections_active Client connections currently open.\n# TYPE hopper_connections_active gauge\n")
-	fmt.Fprintf(&b, "hopper_connections_active %d\n", m.active.Load())
-	b.WriteString("# HELP hopper_connections_accepted_total Client connections accepted, by protocol.\n# TYPE hopper_connections_accepted_total counter\n")
+	b.WriteString("# HELP carom_connections_active Client connections currently open.\n# TYPE carom_connections_active gauge\n")
+	fmt.Fprintf(&b, "carom_connections_active %d\n", m.active.Load())
+	b.WriteString("# HELP carom_connections_accepted_total Client connections accepted, by protocol.\n# TYPE carom_connections_accepted_total counter\n")
 	for _, k := range sorted(m.accepted) {
-		fmt.Fprintf(&b, "hopper_connections_accepted_total{protocol=\"%s\"} %d\n", esc(k), m.accepted[k])
+		fmt.Fprintf(&b, "carom_connections_accepted_total{protocol=\"%s\"} %d\n", esc(k), m.accepted[k])
 	}
-	b.WriteString("# HELP hopper_connections_finished_total Finished client connections, by result.\n# TYPE hopper_connections_finished_total counter\n")
+	b.WriteString("# HELP carom_connections_finished_total Finished client connections, by result.\n# TYPE carom_connections_finished_total counter\n")
 	for _, k := range sorted(m.results) {
-		fmt.Fprintf(&b, "hopper_connections_finished_total{result=\"%s\"} %d\n", esc(k), m.results[k])
+		fmt.Fprintf(&b, "carom_connections_finished_total{result=\"%s\"} %d\n", esc(k), m.results[k])
 	}
-	b.WriteString("# HELP hopper_upstream_dial_failures_total Failed upstream handshakes (destination errors excluded).\n# TYPE hopper_upstream_dial_failures_total counter\n")
+	b.WriteString("# HELP carom_upstream_dial_failures_total Failed upstream handshakes (destination errors excluded).\n# TYPE carom_upstream_dial_failures_total counter\n")
 	for _, k := range sorted(m.dialFail) {
-		fmt.Fprintf(&b, "hopper_upstream_dial_failures_total{upstream=\"%s\"} %d\n", esc(k), m.dialFail[k])
+		fmt.Fprintf(&b, "carom_upstream_dial_failures_total{upstream=\"%s\"} %d\n", esc(k), m.dialFail[k])
 	}
-	b.WriteString("# HELP hopper_upstream_dial_seconds Successful upstream handshake time.\n# TYPE hopper_upstream_dial_seconds histogram\n")
+	b.WriteString("# HELP carom_upstream_dial_seconds Successful upstream handshake time.\n# TYPE carom_upstream_dial_seconds histogram\n")
 	for _, k := range sorted(m.dial) {
 		h, cum := m.dial[k], uint64(0)
 		for i, le := range DialBuckets {
 			cum += h.counts[i].Load()
-			fmt.Fprintf(&b, "hopper_upstream_dial_seconds_bucket{upstream=\"%s\",le=\"%g\"} %d\n", esc(k), le, cum)
+			fmt.Fprintf(&b, "carom_upstream_dial_seconds_bucket{upstream=\"%s\",le=\"%g\"} %d\n", esc(k), le, cum)
 		}
 		cum += h.counts[len(DialBuckets)].Load()
-		fmt.Fprintf(&b, "hopper_upstream_dial_seconds_bucket{upstream=\"%s\",le=\"+Inf\"} %d\n", esc(k), cum)
-		fmt.Fprintf(&b, "hopper_upstream_dial_seconds_sum{upstream=\"%s\"} %g\n", esc(k), math.Float64frombits(h.sum.Load()))
-		fmt.Fprintf(&b, "hopper_upstream_dial_seconds_count{upstream=\"%s\"} %d\n", esc(k), h.n.Load())
+		fmt.Fprintf(&b, "carom_upstream_dial_seconds_bucket{upstream=\"%s\",le=\"+Inf\"} %d\n", esc(k), cum)
+		fmt.Fprintf(&b, "carom_upstream_dial_seconds_sum{upstream=\"%s\"} %g\n", esc(k), math.Float64frombits(h.sum.Load()))
+		fmt.Fprintf(&b, "carom_upstream_dial_seconds_count{upstream=\"%s\"} %d\n", esc(k), h.n.Load())
 	}
 	m.mu.Unlock()
-	b.WriteString("# HELP hopper_bytes_total Bytes relayed, by direction.\n# TYPE hopper_bytes_total counter\n")
-	fmt.Fprintf(&b, "hopper_bytes_total{direction=\"to_upstream\"} %d\nhopper_bytes_total{direction=\"to_client\"} %d\n", m.bytes[0].Load(), m.bytes[1].Load())
+	b.WriteString("# HELP carom_bytes_total Bytes relayed, by direction.\n# TYPE carom_bytes_total counter\n")
+	fmt.Fprintf(&b, "carom_bytes_total{direction=\"to_upstream\"} %d\ncarom_bytes_total{direction=\"to_client\"} %d\n", m.bytes[0].Load(), m.bytes[1].Load())
 	n, err := io.WriteString(w, b.String())
 	return int64(n), err
 }

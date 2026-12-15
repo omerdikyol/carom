@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/omerdikyol/hopper/internal/upstream"
+	"github.com/omerdikyol/carom/internal/upstream"
 )
 
 func mustUp(t *testing.T, s string) *upstream.Upstream {

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/omerdikyol/hopper/internal/upstream"
+	"github.com/omerdikyol/carom/internal/upstream"
 )
 
 // feed runs fn against a server-side conn that receives data from a peer,
