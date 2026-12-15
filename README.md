@@ -1,0 +1,15 @@
+# hopper
+
+Small Go proxy: one port speaks SOCKS5 and HTTP CONNECT, and each connection goes out through a rotating pool of upstreams. Standard library only.
+
+```
+go build -o hopper . && ./hopper -listen 127.0.0.1:1080 \
+  -upstream 'socks5://user:pw@10.0.0.1:1080,http://10.0.0.2:3128,direct'
+curl -x socks5h://127.0.0.1:1080 https://example.com
+curl -x http://127.0.0.1:1080 https://example.com
+```
+
+- Upstreams: `direct`, `socks5://[u:p@]host:port`, `http://[u:p@]host:port` (CONNECT). More via `-upstreams-file` (one per line).
+- Rotation: round-robin, or `-random`. A failed dial sidelines that upstream for `-cooldown` (default 30s) and the next one is tried in the same request.
+- Limits: TCP CONNECT only (no UDP ASSOCIATE/BIND, no plain-HTTP forwarding, no idle timeout on tunnels); the listener has no auth, so keep it on loopback; health is passive, no probing.
+- Test: `go test -race ./...` (end-to-end: direct, 3-hop chain, failover, rotation).
