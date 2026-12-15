@@ -43,3 +43,7 @@ deny  *:25
 - `/metrics`: Prometheus text. Connections active/accepted/finished by result (`ok`, `denied`, `auth_failed`, `dial_failed`, `bad_request`), upstream dial-latency histogram, dial failures, bytes in each direction, and per-upstream `up`, in-flight and latency gauges. The registry is about 150 lines in `internal/metrics`, no client library.
 - `/pools`: JSON snapshot of every group: breaker state, reopen time, weight, in-flight, EWMA latency.
 - `/healthz`: 200 while at least one group has an upstream that isn't held back, 503 otherwise.
+
+## Limits
+
+`limits` in the config (or `-idle-timeout`, `-max-conns`, `-max-conns-per-client`, `-dial-budget`) protect the proxy itself: tunnels with no traffic in either direction are closed after the idle timeout (so a silent peer can't hold goroutines and sockets forever), new connections over the global or per-client cap are closed immediately and counted in `hopper_connections_finished_total{result="rejected_*"}`, and one dial budget (default 30s) covers the whole walk through the pool for a request, so a pool of blackholed upstreams can't hold a client for N times the per-hop timeout. Applied at startup, not on reload.
