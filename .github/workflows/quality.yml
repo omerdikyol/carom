@@ -11,6 +11,8 @@ permissions:
 jobs:
   staticcheck:
     runs-on: ubuntu-latest
+    env:
+      GOTOOLCHAIN: auto # the pinned tool needs a newer Go than go.mod; setup-go defaults to local
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-go@v7.1.0
@@ -23,6 +25,8 @@ jobs:
 
   govulncheck:
     runs-on: ubuntu-latest
+    env:
+      GOTOOLCHAIN: auto # the pinned tool needs a newer Go than go.mod; setup-go defaults to local
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-go@v7.1.0
