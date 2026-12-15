@@ -578,3 +578,45 @@ func TestPolicySwapAppliesACLAndRouterTogether(t *testing.T) {
 		t.Fatal("SetACL must replace only the ACL")
 	}
 }
+
+func TestApplicationLevelProbeCatchesBrokenUpstream(t *testing.T) {
+	echo := echoServer(t)
+	good := startServer(t, &Server{Pool: directPool(t)})
+	junk, err := net.Listen("tcp", "127.0.0.1:0") // accepts TCP, answers nonsense
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { junk.Close() })
+	go func() {
+		for {
+			c, err := junk.Accept()
+			if err != nil {
+				return
+			}
+			go func() { io.WriteString(c, "HTTP/1.1 500 nope\r\n\r\n"); c.Close() }()
+		}
+	}()
+	state := func(target string) (goodState, junkState string) {
+		pl := pool.New([]*upstream.Upstream{mustUp(t, "socks5://"+good), mustUp(t, "socks5://"+junk.Addr().String())},
+			&pool.RoundRobin{}, pool.Options{Cooldown: time.Hour})
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go pl.Probe(ctx, 50*time.Millisecond, time.Second, target)
+		time.Sleep(600 * time.Millisecond)
+		s := pl.Snapshot()
+		return s[0].State, s[1].State
+	}
+	if g, j := state(""); g != "closed" || j != "closed" {
+		t.Fatalf("TCP-only probe can't tell the junk upstream is broken: good=%s junk=%s", g, j)
+	}
+	if g, j := state(echo); g != "closed" || j != "open" {
+		t.Fatalf("handshake probe must open only the broken one: good=%s junk=%s", g, j)
+	}
+	// a target that refuses is the destination's fault, not the upstream's
+	closed, _ := net.Listen("tcp", "127.0.0.1:0")
+	dead := closed.Addr().String()
+	closed.Close()
+	if g, _ := state(dead); g != "closed" {
+		t.Fatalf("a refusing probe target must not open a healthy upstream, got %s", g)
+	}
+}

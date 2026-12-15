@@ -2,26 +2,47 @@ package pool
 
 import (
 	"context"
+	"errors"
 	"net"
 	"sync"
 	"time"
+
+	"github.com/omerdikyol/hopper/internal/upstream"
 )
 
-// Probe runs until ctx ends. Every interval it opens a TCP connection to each
-// proxy upstream (direct members have nothing to probe):
+// Probe runs until ctx ends. Every interval it checks each proxy upstream
+// (direct members have nothing to probe):
 //   - a failed probe counts like a failed dial (Fail), so a dead hop opens
 //     before real traffic has to discover it;
 //   - a successful probe of an open member lets the next connection through
 //     as its half-open trial right away instead of waiting out the backoff.
 //
-// It only checks that the port accepts connections, not that the proxy
-// handshake works; real traffic still decides half-open -> closed.
-func (p *Pool) Probe(ctx context.Context, interval, timeout time.Duration) {
+// With target == "" the probe only checks that the upstream's port accepts a
+// TCP connection. With a target ("host:port") it performs the full SOCKS5 /
+// HTTP CONNECT handshake through the upstream to that target, which also
+// catches upstreams that accept TCP but are broken. A destination-side
+// failure (the target refusing) still counts as a healthy upstream, same as
+// for real traffic.
+func (p *Pool) Probe(ctx context.Context, interval, timeout time.Duration, target string) {
 	p.probeWith(ctx, interval, func(m *Member) error {
-		d := net.Dialer{Timeout: timeout}
-		c, err := d.DialContext(ctx, "tcp", m.Up.Addr)
+		cctx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		if target == "" {
+			d := net.Dialer{}
+			c, err := d.DialContext(cctx, "tcp", m.Up.Addr)
+			if err == nil {
+				c.Close()
+			}
+			return err
+		}
+		c, err := m.Up.Dial(cctx, target)
 		if err == nil {
 			c.Close()
+			return nil
+		}
+		var te upstream.TargetError
+		if errors.As(err, &te) {
+			return nil
 		}
 		return err
 	})

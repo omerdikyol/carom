@@ -73,3 +73,15 @@ func TestValidationErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestProbeTargetValidation(t *testing.T) {
+	for _, bad := range []string{`"nohost"`, `"h:0"`, `"h:99999"`, `"a b:80"`, `"2130706433:80"`} {
+		in := `{"groups":{"a":{"upstreams":["direct"],"probe_target":` + bad + `}}}`
+		if _, err := Parse([]byte(in)); err == nil || !strings.Contains(err.Error(), "probe_target") {
+			t.Errorf("%s: want probe_target error, got %v", bad, err)
+		}
+	}
+	if _, err := Parse([]byte(`{"groups":{"a":{"upstreams":["direct"],"probe_target":"example.com:80"}}}`)); err != nil {
+		t.Fatal(err)
+	}
+}
