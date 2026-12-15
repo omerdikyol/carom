@@ -45,13 +45,17 @@
 
 Hostnames whose last label is numeric (`2130706433`, `0x7f000001`, `127.1`) are rejected outright. Those are legacy `inet_aton` spellings of IPv4 addresses that libc resolvers and many proxies accept but IP/CIDR ACL rules, which only see canonical dotted quads, would never match.
 
+## UDP ASSOCIATE
+
+`internal/proxy/udp.go`. Two sockets per association: a *relay* socket the client talks to, and a separate *out* socket for destinations, so a destination can never impersonate the client. The first datagram from the control connection's IP fixes the client's source port; other IPs and ports are ignored. Replies are forwarded only from addresses the client has sent to (capped at 1024 per association), which keeps the relay from being used as an open reflector. Closing the control connection closes both sockets; an idle association ends after `idle_timeout` (5 min by default).
+
 ## Concurrency model
 
 One goroutine per client connection plus two copy goroutines per tunnel. Shared state is small: the pool's breaker state under one mutex, in-flight counts and EWMA as atomics, the router and ACL as atomic pointers, the connection set under the server mutex. Everything is run under `-race` in CI.
 
 ## Known limits
 
-- No SOCKS5 BIND. Plain-HTTP forwarding handles `http://` request lines one request per upstream connection (no keep-alive reuse, no HTTP/2, no `Upgrade`/WebSocket outside CONNECT).
+- No SOCKS5 BIND. UDP ASSOCIATE leaves the host directly instead of through upstream pools, and drops fragments (`FRAG != 0`). Plain-HTTP forwarding handles `http://` request lines one request per upstream connection (no keep-alive reuse, no HTTP/2, no `Upgrade`/WebSocket outside CONNECT).
 - CIDR/`private` ACL rules match literal IPs only; hostnames are not resolved by the ACL.
 - Health is TCP-level probing plus real traffic; there is no application-level probe through the upstream.
 - The `latency` strategy never re-explores a member once it has a bad average, apart from breaker recovery.

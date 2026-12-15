@@ -20,7 +20,7 @@ curl -x http://127.0.0.1:1080 https://example.com
 - Upstreams: `direct`, `socks5://[u:p@]host:port`, `http://[u:p@]host:port` (CONNECT). More via `-upstreams-file` (one per line).
 - Strategies (`-strategy`): `roundrobin`, `random`, `weighted` (smooth WRR, `?weight=N` on the upstream URL), `leastconn`, `latency` (EWMA of handshake time), `hash` (weighted rendezvous hashing on client IP, so a client sticks to one upstream). If an upstream fails, the next one is tried within the same request.
 - Health: each upstream has a circuit breaker. `-threshold` consecutive failures open it for `-cooldown` (default 30s), doubling per consecutive failure up to 10m. After that one trial connection is let through (half-open): success closes it, failure reopens it. `-probe-interval` adds active TCP probes so dead hops open before traffic finds them and recovered ones are retried right away. A destination that is down never counts against an upstream.
-- Scope: TCP only: SOCKS5 CONNECT, HTTP CONNECT and plain `http://` forwarding (one request per upstream connection, `Connection: close`). Health checks are TCP-level, and the listener and admin API have no TLS. The full list of known limits is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#known-limits).
+- Scope: SOCKS5 CONNECT and UDP ASSOCIATE, HTTP CONNECT and plain `http://` forwarding (one request per upstream connection, `Connection: close`). No SOCKS5 BIND. Health checks are TCP-level, and the listener and admin API have no TLS. The full list of known limits is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#known-limits).
 - Test: `go test -race ./...` (end-to-end: direct, 3-hop chain, failover, rotation).
 
 ## Access control
@@ -77,3 +77,7 @@ CIDR and `private` rules only see literal IPs. With `-acl-resolve` (or `"acl_res
 - `-tls-cert`/`-tls-key` (or `"tls": {"cert", "key"}`) serve the proxy listener and the admin listener over TLS, so credentials in `Proxy-Authorization` or SOCKS5 login are not sent in clear. Clients use an HTTPS proxy (`curl -x https://...`) or SOCKS5 inside TLS. `SIGHUP` re-reads the pair, so renewals need no restart.
 - `https://host:port?ca=/path/ca.pem` is an upstream that is reached over TLS (CONNECT inside), verified against the system roots or the given CA.
 - `-admin-token` (or env `HOPPER_ADMIN_TOKEN`) requires `Authorization: Bearer <token>` on `/metrics` and `/pools`; `/healthz` stays open for load balancers.
+
+## UDP
+
+SOCKS5 UDP ASSOCIATE is supported (DNS, QUIC, game traffic). The association lives as long as its TCP control connection. Datagrams go through the same auth, ACL (names are resolved and every address checked) and metrics; replies are only passed back from destinations the client has already sent to, and only to the client's own source port. UDP leaves this host directly rather than through upstream pools, and fragmented datagrams are dropped.

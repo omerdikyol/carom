@@ -38,11 +38,12 @@ func FuzzSocks5Accept(f *testing.F) {
 	f.Add([]byte{5, 1, 0, 5, 1, 0, 1, 127, 0, 0, 1, 0, 80})
 	f.Add([]byte{5, 1, 2, 1, 1, 'a', 1, 'b', 5, 1, 0, 3, 1, 'x', 0, 80})
 	f.Add([]byte{5, 255})
+	f.Add([]byte{5, 1, 0, 5, 3, 0, 1, 0, 0, 0, 0, 0, 0})
 	creds := NewCredentials("a", "b")
 	f.Fuzz(func(t *testing.T, data []byte) {
 		for _, auth := range []*Credentials{nil, creds} {
 			feed(data, func(br *bufio.Reader, c net.Conn) {
-				if target, _, err := socks5Accept(br, c, auth); err == nil {
+				if target, _, udp, err := socks5Accept(br, c, auth); err == nil && !udp {
 					checkTarget(t, target)
 				}
 			})
@@ -65,6 +66,24 @@ func FuzzConnectAccept(f *testing.F) {
 					checkTarget(t, target)
 				}
 			})
+		}
+	})
+}
+
+func FuzzParseUDPHeader(f *testing.F) {
+	f.Add([]byte{0, 0, 0, 1, 127, 0, 0, 1, 0, 80, 'h', 'i'})
+	f.Add([]byte{0, 0, 0, 3, 3, 'a', '.', 'b', 0, 53})
+	f.Add([]byte{0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 187})
+	f.Fuzz(func(t *testing.T, p []byte) {
+		d, payload, err := parseUDPHeader(p)
+		if err != nil {
+			return
+		}
+		if d.port == 0 || len(payload) > len(p) {
+			t.Fatalf("accepted a bad header: %+v", d)
+		}
+		if d.name != "" && !upstream.ValidHost(d.name) {
+			t.Fatalf("accepted an unsafe host %q", d.name)
 		}
 	})
 }
