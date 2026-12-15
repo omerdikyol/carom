@@ -41,6 +41,7 @@ type Config struct {
 	Listen       string           `json:"listen"`
 	Admin        string           `json:"admin"` // admin/metrics listen address, empty = off
 	ACLFile      string           `json:"acl_file"`
+	ACLResolve   bool             `json:"acl_resolve"` // resolve hostnames and ACL-check the addresses (startup only)
 	DrainTimeout Duration         `json:"drain_timeout"`
 	DefaultGroup string           `json:"default_group"`
 	Limits       Limits           `json:"limits"`

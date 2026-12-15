@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"errors"
 	"github.com/omerdikyol/hopper/internal/acl"
 	"github.com/omerdikyol/hopper/internal/metrics"
 	"github.com/omerdikyol/hopper/internal/pool"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -618,5 +620,53 @@ func TestApplicationLevelProbeCatchesBrokenUpstream(t *testing.T) {
 	closed.Close()
 	if g, _ := state(dead); g != "closed" {
 		t.Fatalf("a refusing probe target must not open a healthy upstream, got %s", g)
+	}
+}
+
+type fakeResolver map[string][]string
+
+func (f fakeResolver) LookupNetIP(_ context.Context, _, host string) ([]netip.Addr, error) {
+	var out []netip.Addr
+	for _, s := range f[host] {
+		out = append(out, netip.MustParseAddr(s))
+	}
+	if out == nil {
+		return nil, errors.New("no such host")
+	}
+	return out, nil
+}
+
+func TestResolveACLChecksResolvedAddressesAndPinsDirect(t *testing.T) {
+	echo := echoServer(t) // 127.0.0.1:port
+	_, port, _ := net.SplitHostPort(echo)
+	rules, _ := acl.Parse(strings.NewReader("deny 10.0.0.0/8\n"))
+	res := fakeResolver{
+		"evil.test": {"93.184.216.34", "10.1.2.3"}, // one bad address is enough to deny
+		"fine.test": {"127.0.0.1"},                 // not in the deny list, and only reachable by pinning
+		"gone.test": nil,
+	}
+	dial := func(s *Server, name string) error {
+		h := startServer(t, s)
+		c, err := mustUp(t, "socks5://"+h).Dial(context.Background(), name+":"+port)
+		if err == nil {
+			roundTrip(t, c)
+			c.Close()
+		}
+		return err
+	}
+	// without resolution the name slips past the IP rule (then fails to resolve in the OS, which is the gap)
+	off := &Server{Pool: directPool(t), ACL: rules, Resolver: res}
+	if err := dial(off, "evil.test"); err == nil || strings.Contains(err.Error(), "reply code 2") {
+		t.Fatalf("without -acl-resolve the name is not ACL-checked, got %v", err)
+	}
+	on := &Server{Pool: directPool(t), ACL: rules, Resolver: res, ResolveACL: true}
+	if err := dial(on, "evil.test"); err == nil || !strings.Contains(err.Error(), "reply code 2") {
+		t.Fatalf("a name resolving to a denied address must get SOCKS5 'not allowed', got %v", err)
+	}
+	if err := dial(on, "fine.test"); err != nil {
+		t.Fatalf("allowed name must connect through the pinned address: %v", err)
+	}
+	if err := dial(on, "gone.test"); err == nil {
+		t.Fatal("unresolvable name must fail")
 	}
 }

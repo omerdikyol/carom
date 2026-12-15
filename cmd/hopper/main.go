@@ -40,6 +40,7 @@ func main() {
 	maxConns := flag.Int("max-conns", 0, "max concurrent client connections (0 = unlimited)")
 	maxPerClient := flag.Int("max-conns-per-client", 0, "max concurrent connections per client IP (0 = unlimited)")
 	dialBudget := flag.Duration("dial-budget", 0, "total time to find a working upstream per request (default 30s)")
+	aclResolve := flag.Bool("acl-resolve", false, "resolve hostname targets and apply the ACL to the addresses; direct upstreams connect to the checked address")
 	authFlag := flag.String("auth", "", "require user:pass from clients (prefer env HOPPER_AUTH: flags show up in ps)")
 	flag.Parse()
 
@@ -77,6 +78,7 @@ func main() {
 	if flagSet("dial-budget") {
 		lim.DialBudget = config.Duration(*dialBudget)
 	}
+	srv.ResolveACL = cfg.ACLResolve || *aclResolve
 	srv.IdleTimeout, srv.DialBudget = time.Duration(lim.IdleTimeout), time.Duration(lim.DialBudget)
 	srv.MaxConns, srv.MaxPerClient = lim.MaxConns, lim.MaxPerClient
 
