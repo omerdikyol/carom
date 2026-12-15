@@ -1,6 +1,14 @@
 # hopper
 
-Small Go proxy: one port speaks SOCKS5 and HTTP CONNECT, and each connection goes out through a rotating pool of upstreams. Standard library only.
+A SOCKS5 and HTTP CONNECT proxy in Go that routes each connection through pools of upstream proxies. Standard library only, about 3.5k lines including tests.
+
+- Six pool strategies (round-robin, random, smooth weighted, least-connections, latency-aware EWMA, client-sticky rendezvous hash), per-upstream circuit breakers with exponential backoff and active probes
+- Named upstream groups with destination routing, hot reload on `SIGHUP`, graceful drain on `SIGTERM`
+- Listener auth, destination ACLs, idle timeouts, connection caps, one dial budget per request
+- Prometheus metrics and a JSON pool view, with no client library
+- Fuzzed parsers, race-tested end-to-end tests including a three-hop proxy chain; about 1.4 GB/s through one tunnel on loopback (`make bench`, Apple silicon)
+
+Design notes and the known limits are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ```
 go build -o bin/hopper ./cmd/hopper && bin/hopper -listen 127.0.0.1:1080 \
@@ -47,3 +55,11 @@ deny  *:25
 ## Limits
 
 `limits` in the config (or `-idle-timeout`, `-max-conns`, `-max-conns-per-client`, `-dial-budget`) protect the proxy itself: tunnels with no traffic in either direction are closed after the idle timeout (so a silent peer can't hold goroutines and sockets forever), new connections over the global or per-client cap are closed immediately and counted in `hopper_connections_finished_total{result="rejected_*"}`, and one dial budget (default 30s) covers the whole walk through the pool for a request, so a pool of blackholed upstreams can't hold a client for N times the per-hop timeout. Applied at startup, not on reload.
+
+## Development
+
+```
+make test    # go vet + go test -race ./...
+make bench   # strategy and tunnel-throughput benchmarks
+make fuzz    # every parser fuzz target, FUZZ_TIME=15s each
+```
