@@ -64,6 +64,7 @@ deny  *:25
 make test    # go vet + go test -race ./...
 make bench   # strategy and tunnel-throughput benchmarks
 make fuzz    # every parser fuzz target, FUZZ_TIME=15s each
+make loadtest # load + chaos report on loopback; see docs/BENCHMARKS.md
 ```
 
 ### Probing through the upstream
