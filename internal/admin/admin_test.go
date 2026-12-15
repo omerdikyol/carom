@@ -1,0 +1,63 @@
+package admin
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/omerdikyol/hopper/internal/metrics"
+	"github.com/omerdikyol/hopper/internal/pool"
+	"github.com/omerdikyol/hopper/internal/upstream"
+)
+
+func testPool(t *testing.T) *pool.Pool {
+	var ups []*upstream.Upstream
+	for _, s := range []string{"socks5://a:1?weight=2", "http://b:2"} {
+		u, err := upstream.Parse(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ups = append(ups, u)
+	}
+	return pool.New(ups, &pool.RoundRobin{}, pool.Options{Cooldown: time.Hour})
+}
+
+func get(t *testing.T, h http.Handler, path string) (int, string) {
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+	b, _ := io.ReadAll(rec.Result().Body)
+	return rec.Code, string(b)
+}
+
+func TestEndpoints(t *testing.T) {
+	p := testPool(t)
+	p.Fail(p.Members()[1]) // b opens
+	h := Handler(metrics.New(), func() map[string]*pool.Pool { return map[string]*pool.Pool{"main": p} })
+
+	code, body := get(t, h, "/metrics")
+	if code != 200 || !strings.Contains(body, `hopper_upstream_up{group="main",upstream="socks5://a:1"} 1`) ||
+		!strings.Contains(body, `hopper_upstream_up{group="main",upstream="http://b:2"} 0`) {
+		t.Fatalf("metrics: %d\n%s", code, body)
+	}
+
+	code, body = get(t, h, "/pools")
+	var got map[string][]pool.Snapshot
+	if err := json.Unmarshal([]byte(body), &got); err != nil || code != 200 {
+		t.Fatalf("pools: %v %d %s", err, code, body)
+	}
+	if got["main"][0].State != "closed" || got["main"][1].State != "open" || got["main"][0].Weight != 2 || got["main"][1].OpenUntil == nil {
+		t.Fatalf("snapshot wrong: %+v", got["main"])
+	}
+
+	if code, _ := get(t, h, "/healthz"); code != 200 {
+		t.Fatalf("healthz with one usable upstream: %d", code)
+	}
+	p.Fail(p.Members()[0])
+	if code, _ := get(t, h, "/healthz"); code != 503 {
+		t.Fatalf("healthz with every upstream down: %d", code)
+	}
+}
