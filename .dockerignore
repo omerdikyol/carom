@@ -11,6 +11,6 @@ dist/
 docs/
 examples/
 packaging/
-carom
+/carom
 *.out
 coverage*
