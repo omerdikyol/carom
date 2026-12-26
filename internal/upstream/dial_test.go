@@ -541,6 +541,23 @@ func TestDialSOCKS5Errors(t *testing.T) {
 			wantErr: "auth rejected",
 		},
 		{
+			name: "bad auth reply version",
+			auth: true,
+			serve: func(c net.Conn) error {
+				if err := readExact(c, authGreeting); err != nil {
+					return err
+				}
+				if err := writeBytes(c, []byte{5, 2}); err != nil {
+					return err
+				}
+				if err := readExact(c, authMsg); err != nil {
+					return err
+				}
+				return writeBytes(c, []byte{0, 0})
+			},
+			wantErr: "auth rejected",
+		},
+		{
 			name: "bad connect reply version",
 			serve: func(c net.Conn) error {
 				if err := readExact(c, greeting); err != nil {
@@ -1001,4 +1018,44 @@ func TestDialHTTPS(t *testing.T) {
 		}
 		assertTargetClass(t, err, false)
 	})
+}
+
+// Cancel at varying points of an https:// dial: the race detector must stay
+// quiet while the cancel callback and the TLS wrapping overlap.
+func TestDialHTTPSCancelRace(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() { // never answers the ClientHello
+				_, _ = io.Copy(io.Discard, c)
+				c.Close()
+			}()
+		}
+	}()
+	up, err := Parse("https://" + ln.Addr().String())
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	for i := range 1000 {
+		ctx, cancel := context.WithCancel(context.Background())
+		timer := time.AfterFunc(time.Duration(i%400)*time.Microsecond, cancel)
+		conn, err := up.Dial(ctx, "example.com:443")
+		timer.Stop()
+		cancel()
+		if conn != nil {
+			conn.Close()
+			t.Fatal("Dial returned a connection from a server that never answered")
+		}
+		if err == nil {
+			t.Fatal("Dial succeeded, want error")
+		}
+	}
 }
