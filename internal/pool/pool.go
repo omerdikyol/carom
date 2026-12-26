@@ -19,6 +19,7 @@ type Member struct {
 	// circuit breaker state, guarded by Pool.mu
 	state     State
 	fails     int       // consecutive failures while closed
+	probed    int       // how many of fails came from probes
 	trips     int       // consecutive times the breaker opened without closing
 	openUntil time.Time // when an open breaker lets one trial through
 	trialAt   time.Time // when the half-open trial was handed out
@@ -168,7 +169,7 @@ func (p *Pool) OrderTrial(key string) (ordered []*Member, trial *Member) {
 func (p *Pool) Success(m *Member, d time.Duration) {
 	m.observe(d)
 	p.mu.Lock()
-	m.state, m.fails, m.trips = Closed, 0, 0
+	m.state, m.fails, m.probed, m.trips = Closed, 0, 0, 0
 	p.mu.Unlock()
 }
 
@@ -177,19 +178,23 @@ func (p *Pool) Success(m *Member, d time.Duration) {
 // Cooldown * 2^trips (capped at MaxBackoff). Failures of a member the breaker
 // is already holding (open, or half-open without being the trial) are
 // last-resort attempts and change nothing.
-func (p *Pool) Fail(m *Member) { p.fail(m, false) }
+func (p *Pool) Fail(m *Member) { p.fail(m, false, false) }
 
-// FailTrial reports the failure of the half-open trial connection, or of a
-// probe: unlike Fail it reopens a half-open breaker with a longer backoff.
-func (p *Pool) FailTrial(m *Member) { p.fail(m, true) }
+// FailTrial reports the failure of the half-open trial connection: unlike Fail
+// it reopens a half-open breaker with a longer backoff.
+func (p *Pool) FailTrial(m *Member) { p.fail(m, true, false) }
 
-func (p *Pool) fail(m *Member, trial bool) {
+// fail counts one failure. A trial or a probe may reopen a half-open breaker.
+func (p *Pool) fail(m *Member, trial, probe bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if m.state == Open || (m.state == HalfOpen && !trial) {
 		return
 	}
 	if m.state == Closed {
+		if probe {
+			m.probed++
+		}
 		if m.fails++; m.fails < p.opt.Threshold {
 			return
 		}
@@ -198,7 +203,7 @@ func (p *Pool) fail(m *Member, trial bool) {
 	if d > p.opt.MaxBackoff || d <= 0 {
 		d = p.opt.MaxBackoff
 	}
-	m.state, m.fails = Open, 0
+	m.state, m.fails, m.probed = Open, 0, 0
 	m.trips++
 	m.openUntil = p.now().Add(d)
 }

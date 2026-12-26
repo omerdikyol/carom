@@ -122,7 +122,7 @@ func TestProbeOpensDeadAndReleasesRecovered(t *testing.T) {
 		}
 		return nil
 	}
-	p.probeOnce(context.Background(), check)
+	p.probeOnce(context.Background(), false, check)
 	if a.state != Open {
 		t.Fatal("failed probe must open the breaker")
 	}
@@ -130,10 +130,43 @@ func TestProbeOpensDeadAndReleasesRecovered(t *testing.T) {
 		t.Fatal("direct members are never probed")
 	}
 	down = false
-	p.probeOnce(context.Background(), check)
+	p.probeOnce(context.Background(), false, check)
 	p.Order("") // open period was cut short, so this promotes to half-open
 	if a.state != HalfOpen {
 		t.Fatalf("recovered probe must allow a trial now, state=%v (clock %v)", a.state, c.now())
+	}
+}
+
+// A successful probe ends the failure streak, but a TCP-only one vouches for
+// the port alone, so it must not forget failed handshakes from real traffic.
+func TestSuccessfulProbeEndsFailureStreak(t *testing.T) {
+	ok := func(*Member) error { return nil }
+	bad := func(*Member) error { return errors.New("refused") }
+	for _, tcpOnly := range []bool{true, false} {
+		p, _ := breakerPool(t, Options{Threshold: 3, Cooldown: time.Hour}, "socks5://a:1")
+		m := p.members[0]
+		probe := func(check func(*Member) error) { p.probeOnce(context.Background(), tcpOnly, check) }
+		for range 5 {
+			probe(bad)
+			probe(ok)
+		}
+		if m.state != Closed {
+			t.Fatalf("tcpOnly=%v: probe failures between successes must not add up, state=%v", tcpOnly, m.state)
+		}
+
+		p.Fail(m)
+		probe(bad)
+		probe(ok)
+		p.Fail(m)
+		probe(ok)
+		p.Fail(m)
+		want := Closed
+		if tcpOnly {
+			want = Open // the three dial failures are still consecutive
+		}
+		if m.state != want {
+			t.Fatalf("tcpOnly=%v: state after 3 failed dials = %v, want %v", tcpOnly, m.state, want)
+		}
 	}
 }
 
@@ -141,7 +174,7 @@ func TestCancelledProbeDoesNotTripBreakers(t *testing.T) {
 	p, _ := breakerPool(t, Options{Cooldown: time.Hour}, "socks5://a:1")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	p.probeOnce(ctx, func(*Member) error { return context.Canceled })
+	p.probeOnce(ctx, false, func(*Member) error { return context.Canceled })
 	if p.members[0].state != Closed {
 		t.Fatal("probes cancelled by a reload must not open breakers")
 	}
