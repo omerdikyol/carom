@@ -97,7 +97,8 @@ func (u *Upstream) Dial(ctx context.Context, target string) (net.Conn, error) {
 		dl = d
 	}
 	c.SetDeadline(dl)
-	stop := context.AfterFunc(ctx, func() { c.SetDeadline(time.Now()) }) // cancel = abort the handshake now
+	// cancel = abort the handshake now; on tc, because c is reassigned below
+	stop := context.AfterFunc(ctx, func() { tc.SetDeadline(time.Now()) })
 	switch u.Scheme {
 	case "socks5":
 		err = socks5Connect(c, u.User, target)
@@ -190,7 +191,7 @@ func socks5Connect(c net.Conn, user *url.Userinfo, target string) error {
 		if _, err := c.Write(msg); err != nil {
 			return err
 		}
-		if _, err := io.ReadFull(c, rep[:]); err != nil || rep[1] != 0 {
+		if _, err := io.ReadFull(c, rep[:]); err != nil || rep[0] != 1 || rep[1] != 0 {
 			return errors.New("socks5: auth rejected")
 		}
 	default:
