@@ -245,7 +245,7 @@ func TestProbeWithCancelledAndTickerCycles(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		p.probeWith(cancelledCtx, time.Hour, func(*Member) error {
+		p.probeWith(cancelledCtx, time.Hour, false, func(*Member) error {
 			calls.Add(1)
 			return nil
 		})
@@ -266,7 +266,7 @@ func TestProbeWithCancelledAndTickerCycles(t *testing.T) {
 	done2 := make(chan struct{})
 	go func() {
 		defer close(done2)
-		p.probeWith(ctx, 5*time.Millisecond, func(*Member) error {
+		p.probeWith(ctx, 5*time.Millisecond, false, func(*Member) error {
 			seen <- struct{}{}
 			return errors.New("down")
 		})

@@ -14,6 +14,8 @@ import (
 // (direct members have nothing to probe):
 //   - a failed probe counts like a failed dial (Fail), so a dead hop opens
 //     before real traffic has to discover it;
+//   - a successful handshake probe ends a closed member's failure streak; a
+//     TCP-only one takes back just the failures probes added to it;
 //   - a successful probe of an open member lets the next connection through
 //     as its half-open trial right away instead of waiting out the backoff.
 //
@@ -24,7 +26,7 @@ import (
 // failure (the target refusing) still counts as a healthy upstream, same as
 // for real traffic.
 func (p *Pool) Probe(ctx context.Context, interval, timeout time.Duration, target string) {
-	p.probeWith(ctx, interval, func(m *Member) error {
+	p.probeWith(ctx, interval, target == "", func(m *Member) error {
 		cctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 		if target == "" {
@@ -48,14 +50,14 @@ func (p *Pool) Probe(ctx context.Context, interval, timeout time.Duration, targe
 	})
 }
 
-func (p *Pool) probeWith(ctx context.Context, interval time.Duration, check func(*Member) error) {
+func (p *Pool) probeWith(ctx context.Context, interval time.Duration, tcpOnly bool, check func(*Member) error) {
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
 		if ctx.Err() != nil {
 			return
 		}
-		p.probeOnce(ctx, check)
+		p.probeOnce(ctx, tcpOnly, check)
 		select {
 		case <-ctx.Done():
 			return
@@ -64,7 +66,7 @@ func (p *Pool) probeWith(ctx context.Context, interval time.Duration, check func
 	}
 }
 
-func (p *Pool) probeOnce(ctx context.Context, check func(*Member) error) {
+func (p *Pool) probeOnce(ctx context.Context, tcpOnly bool, check func(*Member) error) {
 	var wg sync.WaitGroup
 	for _, m := range p.members {
 		if m.Up.Scheme == "direct" {
@@ -75,13 +77,21 @@ func (p *Pool) probeOnce(ctx context.Context, check func(*Member) error) {
 			defer wg.Done()
 			if err := check(m); err != nil {
 				if ctx.Err() == nil { // a cancelled probe says nothing about the upstream
-					p.FailTrial(m)
+					p.fail(m, true, true)
 				}
 				return
 			}
 			p.mu.Lock()
-			if m.state == Open {
+			switch m.state {
+			case Open:
 				m.openUntil = p.now() // reachable again: allow a trial now
+			case Closed:
+				if tcpOnly {
+					m.fails -= m.probed // an open port says nothing about failed handshakes
+				} else {
+					m.fails = 0
+				}
+				m.probed = 0
 			}
 			p.mu.Unlock()
 		}()
